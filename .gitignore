@@ -1,0 +1,54 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*mnemonic*
+*seed*
+*secret*
+*private*
+credentials*
+secrets/
+
+# Wallets and local signing material
+wallet/
+wallets/
+keystore/
+keyfiles/
+*.jsonl
+
+# Dependencies and generated output
+node_modules/
+coverage/
+dist/
+build/
+.cache/
+.tmp/
+temp/
+
+# Runtime state, logs, and reports
+*.log
+logs/
+data/
+state/
+reports/
+runtime/
+*.pid
+
+# Local backups and archives
+backups/
+*.bak
+*.backup
+*.tar
+*.tar.gz
+*.zip
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

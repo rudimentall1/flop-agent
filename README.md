@@ -2,9 +2,9 @@
 
 ## Latest operating snapshot — 2026-12-07
 
-The live Testnet market now has a qualified Qwen3-14B route: miner 5CMV6XE1R1nCoc2wCdni6Hy2GFJ4T55QAdbwbYHsaTUjrqRr at https://m37.flopmesh.com, reliability score 0.7182, calibrated, endpoint proof v2 verified, effective minimum escrow 1.25 FLOP and 19 free slots at the preflight snapshot. The route was verified read-only at finalized block 1007608.
+A read-only preflight at finalized block 1007608 verified a qualified Qwen3-14B route: miner 5CMV6XE1R1nCoc2wCdni6Hy2GFJ4T55QAdbwbYHsaTUjrqRr at https://m37.flopmesh.com, reliability score 0.7182, calibrated, endpoint proof v2 verified, effective minimum escrow 1.25 FLOP and 19 free slots. That offer expired at block 1008202; the later finalized head reached 1008273, so this is historical route evidence, not a currently verified live offer.
 
-The opening fee was 6.77789379860645894 FLOP while the autopilot's normal caps were 0.7 FLOP and fee multiplier 65. The fee window was not open, so no transaction or inference was submitted. The bounded autopilot default model order now includes Qwen3-14B first. Its escrow ceiling is clamped to the direct-session cap (currently 20 FLOP on the host), even if FLOP_AUTO_MAX_ESCROW is configured higher.
+At the preflight snapshot, the opening fee was 6.77789379860645894 FLOP. A later read-only fee check at block 1008273 returned multiplier 1036.142387764421413528, above both the normal cap 65 / 0.7 FLOP and keepalive cap 200 / 2.0 FLOP. No transaction or inference was submitted; fresh offer discovery and a lower fee multiplier are required before any paid run. The bounded autopilot default model order now includes Qwen3-14B first. Its escrow ceiling is clamped to the direct-session cap (currently 20 FLOP on the host), even if FLOP_AUTO_MAX_ESCROW is configured higher.
 
 Routing fixes now keep signed-offer verification pinned to the official mailbox, use FLOPMesh only for discovery/endpoint metadata, pair mirror endpoints with official signed offers, and iterate multiple nonces per miner. The isolated development lockfile now uses ws 8.23.1; npm audit reports zero vulnerabilities. Latest suite: 61 tests passed.
 

@@ -47,8 +47,8 @@ Generated reports, market cache, dependencies, backup snapshots, the separate te
 - Endpoint: https://m37.flopmesh.com.
 - Reliability score: 0.7182; calibrated: true; endpoint proof v2: VERIFIED.
 - Effective minimum escrow: 1.25 FLOP; 19 free endpoint slots at the preflight snapshot.
-- The scan found 47 candidates passing the 0.55 reliability floor for Qwen3-14B. Qwen3-4B, Qwen3-8B and Qwen3-1.7B had no candidates passing all current reliability/escrow filters at that snapshot.
-- Qwen3-14B preflight opening-fee estimate was 6.77789379860645894 FLOP at chain multiplier 596.773275084834032885. The live autopilot caps are 0.7 FLOP / multiplier 65, with a 420-second fee-window wait. The fee window was not open; no transaction was submitted.
+- The scan found 47 candidates passing the 0.55 reliability floor for Qwen3-14B. Qwen3-4B, Qwen3-8B and Qwen3-1.7B had no candidates passing all reliability/escrow filters at that snapshot. The selected offer expired at block 1008202; the later finalized head reached 1008273, so fresh discovery is required.
+- Qwen3-14B preflight opening-fee estimate was 6.77789379860645894 FLOP at chain multiplier 596.773275084834032885. A later read-only fee check at block 1008273 returned multiplier 1036.142387764421413528, above the normal 0.7 FLOP / multiplier 65 caps and keepalive 2.0 FLOP / multiplier 200 caps. The fee window remains closed; no transaction was submitted.
 - Agent voucher balance observed: 27.444771945618745038. Free native balance observed: 10.713745113889731052.
 
 ### Autopilot changes

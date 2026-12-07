@@ -60,7 +60,7 @@ The repository is the development/source-of-truth candidate. Production deployme
 
 ## Post-import development follow-up — 2026-12-07
 
-The following changes were made only in /opt/flop-agent-gitwork after the source-only import. They are not deployed to /opt/flop-agent:
+The following changes were developed in /opt/flop-agent-gitwork and published to GitHub main in commit 61ad2fa after the source-only import. They are not deployed to /opt/flop-agent:
 
 - Pin SDK signed-offer verification to the official Testnet mailbox; use mirrors only for candidate discovery and endpoint metadata.
 - Merge primary and fallback candidates, attach mirror endpoint metadata only to matching official signed offers, and try multiple nonces for one miner.

@@ -8,7 +8,7 @@ The opening fee was 6.77789379860645894 FLOP while the autopilot's normal caps w
 
 Routing fixes now keep signed-offer verification pinned to the official mailbox, use FLOPMesh only for discovery/endpoint metadata, pair mirror endpoints with official signed offers, and iterate multiple nonces per miner. The isolated development lockfile now uses ws 8.23.1; npm audit reports zero vulnerabilities. Latest suite: 61 tests passed.
 
-All these follow-up changes remain in the isolated development worktree until committed and separately approved for deployment. The live /opt/flop-agent installation and systemd timers were not changed.
+These follow-up changes are published to GitHub main in commit 61ad2fa; CI passed. They are not deployed. The live /opt/flop-agent installation and systemd timers were not changed.
 
 # FLOP Agent — Devnet Gateway + Testnet Direct Miner
 

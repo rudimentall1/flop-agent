@@ -44,7 +44,7 @@ No deployment is part of the migration itself.
 
 ## Post-import development — 2026-12-07
 
-The exact-source import is complete. Subsequent fixes are tracked as separate development changes in /opt/flop-agent-gitwork:
+The exact-source import is complete. Subsequent fixes were developed in /opt/flop-agent-gitwork and published as commit 61ad2fa:
 
 - Correct signed-offer verification source and fallback candidate handling.
 - Allow multiple offer nonces per miner to be checked.
@@ -52,4 +52,4 @@ The exact-source import is complete. Subsequent fixes are tracked as separate de
 - Clamp autopilot escrow to the direct-session hard cap to prevent a pre-submit policy mismatch.
 - Patch transitive ws to 8.23.1 and verify npm audit reports zero vulnerabilities.
 
-These changes are not part of the original import commit and are not deployed. Production deployment remains gated by explicit approval and a separate rollback plan.
+These changes are not part of the original import commit and are not deployed. GitHub Actions run 47811947057 passed. Production deployment remains gated by explicit approval and a separate rollback plan.

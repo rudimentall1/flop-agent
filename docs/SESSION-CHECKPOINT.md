@@ -2,7 +2,7 @@
 
 **Checkpoint date:** 2026-12-07 12:00 UTC
 **Repository:** rudimentall1/flop-agent
-**Migration status:** Source import is published; follow-up routing, autopilot and dependency fixes are being validated in /opt/flop-agent-gitwork. Production remains untouched.
+**Migration status:** Source import and follow-up fixes are published to GitHub main in commit 61ad2fa; CI passed. Production remains untouched.
 
 ## Production environment
 
@@ -82,9 +82,9 @@ Generated reports, market cache, dependencies, backup snapshots, the separate te
 
 ## Next steps
 
-1. Review the complete follow-up Git diff and secret-scan results.
-2. Commit and publish the follow-up changes to GitHub main after final CI verification.
-3. Keep the production installation isolated; deployment requires separate explicit approval and rollback planning.
+1. Keep production isolated while the live fee multiplier remains above the approved fee window.
+2. Re-run read-only route and fee preflight before considering a paid session.
+3. Any production deployment or paid session requires separate explicit approval and a verified rollback plan.
 
 ## Migration validation results
 
@@ -98,4 +98,4 @@ Generated reports, market cache, dependencies, backup snapshots, the separate te
 
 ## Current migration state
 
-Source import is published to GitHub main as commit 28dcf36. Follow-up fixes and ws dependency update are currently isolated in /opt/flop-agent-gitwork and await final commit/CI verification. Production /opt/flop-agent remains untouched.
+Source import is published as commit 28dcf36. Follow-up routing, autopilot and ws dependency fixes are published in commit 61ad2fa; GitHub Actions run 47811947057 passed. Production /opt/flop-agent remains untouched.

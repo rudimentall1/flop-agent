@@ -1,0 +1,463 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile } from './direct-testnet-guard.mjs';
+
+const ROOT = '/opt/flop-agent';
+const REPORT_DIR = path.join(ROOT, 'reports');
+const STATE_FILE = '/root/.flop/direct-auto-state.json';
+const MODELS = (process.env.FLOP_AUTO_MODELS ?? 'qwen/qwen3-4b,qwen/qwen3-1.7b').split(',').map(value => value.trim()).filter(Boolean);
+// Vouchers equal the settled escrow while the opening fee is per session, so one large session
+// beats several small ones. Requires FLOP_MAX_ESCROW (direct-testnet.mjs) to be at least this value.
+const ESCROW_CAP = parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '5');
+// `let`: raised to the keepalive caps for one run when the faucet needs a settled spend.
+let MAX_OPEN_FEE = parseFlopAmount(process.env.FLOP_MAX_OPEN_FEE ?? '0.09');
+let MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '2.5');
+// Faucet keepalive: the next refill requires a settled spend after the last grant. If none happened
+// within FLOP_KEEPALIVE_AFTER_HOURS, accept a pricier fee window once so the daily refill keeps flowing.
+// Disabled unless FLOP_KEEPALIVE_MAX_OPEN_FEE is set.
+const KEEPALIVE_MAX_OPEN_FEE = process.env.FLOP_KEEPALIVE_MAX_OPEN_FEE ? parseFlopAmount(process.env.FLOP_KEEPALIVE_MAX_OPEN_FEE) : null;
+const KEEPALIVE_MAX_FEE_MULTIPLIER = process.env.FLOP_KEEPALIVE_MAX_FEE_MULTIPLIER ?? '200';
+const KEEPALIVE_AFTER_MS = Number(process.env.FLOP_KEEPALIVE_AFTER_HOURS ?? '6') * 3_600_000;
+const FAUCET_STATE_FILE = '/root/.flop/agent-claim-state.json';
+const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS ?? '0');
+const WAIT_FOR_FEE_WINDOW = Number.isInteger(FEE_WINDOW_WAIT_SECONDS) && FEE_WINDOW_WAIT_SECONDS > 0;
+const RESERVE = parseFlopAmount('0.5');
+const DAILY_CAP = parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '10.1');
+const TIMEOUT_MS = (25 * 60 + (WAIT_FOR_FEE_WINDOW ? FEE_WINDOW_WAIT_SECONDS : 0)) * 1000;
+const AGENT_ADDRESS = process.env.FLOP_AGENT_ADDRESS ?? '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
+const EXPLORER_CHANNELS_URL = 'https://testnet.flopscan.io/api/compute-channels?agent=';
+const PROMPT = 'Write a detailed technical explanation of how an autonomous inference marketplace can route requests among independent GPU miners. Cover signed offers, endpoint proof, calibration, model identity, latency, reliability scoring, escrow, cooperative settlement, and safe failover. Use clear sections and concrete examples. Use the full available response budget.';
+
+function writeState(state) {
+  fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true, mode: 0o700 });
+  const temp = `${STATE_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+  fs.renameSync(temp, STATE_FILE);
+  fs.chmodSync(STATE_FILE, 0o600);
+}
+
+function readState() {
+  if (!fs.existsSync(STATE_FILE)) return null;
+  const stat = fs.lstatSync(STATE_FILE);
+  if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o777) !== 0o600) throw new Error('autopilot state must be a regular mode-600 file');
+  return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+}
+
+function runNode(args, timeoutMs) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, args, { cwd: ROOT, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    child.stdout.on('data', chunk => { stdout += chunk.toString(); });
+    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+    child.on('error', error => finish({ code: null, error: error.message, stdout, stderr }));
+    child.on('close', code => finish({ code, stdout, stderr }));
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      finish({ code: null, timedOut: true, stdout, stderr });
+    }, timeoutMs);
+  });
+}
+
+function latestPreflight(stdout) {
+  try { return JSON.parse(stdout.trim()); }
+  catch { throw new Error('direct-status did not return valid JSON'); }
+}
+
+function dailySuccessfulSpend(now = Date.now()) {
+  if (!fs.existsSync(REPORT_DIR)) return 0n;
+  let total = 0n;
+  for (const name of fs.readdirSync(REPORT_DIR)) {
+    if (!/^direct-testnet-[0-9]+\.json$/.test(name)) continue;
+    try {
+      const report = JSON.parse(fs.readFileSync(path.join(REPORT_DIR, name), 'utf8'));
+      const completed = Date.parse(report.completed_at ?? '');
+      if (completed < now - 86_400_000 || completed > now) continue;
+      total += settledInferenceSpendRaw(report);
+    } catch { /* Ignore incomplete reports. */ }
+  }
+  return total;
+}
+
+function latestSuccessfulReport(afterMs) {
+  if (!fs.existsSync(REPORT_DIR)) return null;
+  const files = fs.readdirSync(REPORT_DIR)
+    .filter(name => /^direct-testnet-[0-9]+\.json$/.test(name))
+    .map(name => path.join(REPORT_DIR, name))
+    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  for (const file of files) {
+    try {
+      const report = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Date.parse(report.completed_at ?? '') >= afterMs && report.channel_state === 'Closed' &&
+          report.settlement?.cooperative === true && Number(report.agent_voucher_delta_flop ?? 0) > 0) return { file, report };
+    } catch { /* Ignore incomplete reports. */ }
+  }
+  return null;
+}
+
+function hasManualDirectAsk() {
+  const result = spawnSync('pgrep', ['-f', 'node agent.mjs direct-ask'], { encoding: 'utf8' });
+  return result.status === 0 && result.stdout.trim().split('\n').some(line => {
+    const pid = Number(line.trim());
+    return Number.isInteger(pid) && pid !== process.pid;
+  });
+}
+
+async function fetchAgentChannels() {
+  try {
+    const response = await fetch(EXPLORER_CHANNELS_URL + AGENT_ADDRESS, { signal: AbortSignal.timeout(20000) });
+    if (!response.ok) return null;
+    const body = await response.json();
+    const list = body.items ?? body.channels ?? body.data ?? body;
+    return Array.isArray(list) ? list : null;
+  } catch { return null; }
+}
+
+// Clears an old running/manual-reconcile state only when the explorer shows no open channel,
+// so one ambiguous run can no longer stall the autopilot for days.
+async function autoReconcile(previous, now) {
+  if (!previous || !['running', 'pending', 'manual_reconcile_required'].includes(previous.status)) return previous;
+  const channels = await fetchAgentChannels();
+  const verdict = canAutoReconcile(previous, channels, now);
+  if (!verdict.ok) return previous;
+  const state = {
+    ...previous,
+    status: 'blocked',
+    failureClass: 'auto_reconciled',
+    reason: 'stale ' + previous.status + ' state cleared: explorer shows no open channel for this wallet',
+    reconciledAt: now,
+    lastAttemptAt: 0,
+  };
+  writeState(state);
+  console.log(JSON.stringify({ status: 'auto_reconciled', previousStatus: previous.status, channelsChecked: channels.length }));
+  return state;
+}
+
+function lastFaucetGrantAt() {
+  try {
+    const value = Number(JSON.parse(fs.readFileSync(FAUCET_STATE_FILE, 'utf8')).confirmedAt);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch { return null; }
+}
+
+async function faucetKeepaliveNeeded(now) {
+  if (KEEPALIVE_MAX_OPEN_FEE === null) return { needed: false, reason: 'disabled' };
+  const grantAt = lastFaucetGrantAt();
+  if (grantAt === null) return { needed: false, reason: 'no_grant_recorded' };
+  if (now - grantAt < KEEPALIVE_AFTER_MS) return { needed: false, reason: 'grant_recent' };
+  if (latestSuccessfulReport(grantAt)) return { needed: false, reason: 'settled_after_grant_local' };
+  const channels = await fetchAgentChannels();
+  if (channels === null) return { needed: false, reason: 'explorer_unavailable' };
+  const settledAfter = channels.some(channel => String(channel?.status).toLowerCase() === 'settled' && Number(channel?.openedAt ?? 0) > grantAt);
+  return settledAfter ? { needed: false, reason: 'settled_after_grant_explorer' } : { needed: true, reason: 'no_settled_spend_since_grant', grantAt };
+}
+
+async function main() {
+  fs.mkdirSync(REPORT_DIR, { recursive: true, mode: 0o700 });
+  const now = Date.now();
+  const previous = await autoReconcile(readState(), now);
+  const probeDecision = directAutoProbeDecision(previous, now);
+  if (!probeDecision.run) {
+    console.log(JSON.stringify({
+      status: probeDecision.reason === 'manual_reconciliation_required' ? 'manual_reconciliation_required' : 'waiting',
+      reason: probeDecision.reason,
+      retryAt: probeDecision.retryAt ? new Date(probeDecision.retryAt).toISOString() : null,
+      networkRequestsSent: 0,
+    }, null, 2));
+    return;
+  }
+  if (hasManualDirectAsk()) {
+    const state = { ...(previous ?? {}), status: 'blocked', reason: 'another direct-ask process is already running', failureClass: 'manual_conflict', lastAttemptAt: Date.now() };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'blocked', reason: state.reason }, null, 2));
+    return;
+  }
+
+  const keepalive = WAIT_FOR_FEE_WINDOW ? await faucetKeepaliveNeeded(now) : { needed: false, reason: 'fee_window_disabled' };
+  if (keepalive.needed && KEEPALIVE_MAX_OPEN_FEE > MAX_OPEN_FEE) {
+    MAX_OPEN_FEE = KEEPALIVE_MAX_OPEN_FEE;
+    MAX_FEE_MULTIPLIER = parseFlopAmount(KEEPALIVE_MAX_FEE_MULTIPLIER);
+    process.env.FLOP_MAX_FEE_MULTIPLIER = KEEPALIVE_MAX_FEE_MULTIPLIER; // inherited by direct-ask
+  }
+  console.log(JSON.stringify({ policy: keepalive.needed ? 'faucet_keepalive' : 'cheap_window', reason: keepalive.reason, maxOpenFeeFlop: formatFlopAmount(MAX_OPEN_FEE), maxFeeMultiplier: formatFlopAmount(MAX_FEE_MULTIPLIER) }));
+
+  const spent = dailySuccessfulSpend();
+  const failures = [];
+  let free = null;
+  let chosen = null;
+  let affordableCap = null;
+  let feeMultiplierBlocked = false;
+  let observedFeeMultiplier = null;
+
+  for (const model of MODELS) {
+    let preflightRun = await runNode(['agent.mjs', 'direct-status', model], 120_000);
+    if (preflightRun.code !== 0) {
+      failures.push(model + ': ' + (preflightRun.stderr || preflightRun.stdout).slice(-1200));
+      continue;
+    }
+
+    let candidatePreflight;
+    try { candidatePreflight = latestPreflight(preflightRun.stdout); }
+    catch (error) {
+      failures.push(model + ': ' + error.message);
+      continue;
+    }
+
+    const candidateFree = parseFlopAmount(String(candidatePreflight.free_balance_flop));
+    free = free === null || candidateFree < free ? candidateFree : free;
+    const candidateMultiplier = parseFlopAmount(String(candidatePreflight.chain_fee_multiplier ?? ''));
+    observedFeeMultiplier = formatFlopAmount(candidateMultiplier);
+    // With fee-window waiting, a high multiplier right now is not a blocker: direct-ask watches
+    // every block and submits only when the projected opening fee fits MAX_OPEN_FEE.
+    if (!WAIT_FOR_FEE_WINDOW && (candidatePreflight.fee_multiplier_safe !== true || candidateMultiplier > MAX_FEE_MULTIPLIER)) {
+      feeMultiplierBlocked = true;
+      failures.push(model + ': PRE_SUBMIT: chain fee multiplier ' + formatFlopAmount(candidateMultiplier) +
+        ' exceeds safe cap ' + formatFlopAmount(MAX_FEE_MULTIPLIER));
+      continue;
+    }
+    let estimatedOpenFee = budgetedOpenFee(parseFlopAmount(String(candidatePreflight.open_fee_estimate_flop)), MAX_OPEN_FEE, WAIT_FOR_FEE_WINDOW);
+    affordableCap = calculateAffordablePreflightEscrow({
+      freeBalance: free, estimatedOpenFee, reserve: RESERVE,
+      dailySpent: spent, dailyCap: DAILY_CAP, maxEscrow: ESCROW_CAP,
+    });
+    if (affordableCap === null || affordableCap <= 0n) break;
+
+    let minimumEscrow = effectivePreflightEscrow(candidatePreflight.selected_offer);
+    if (minimumEscrow > affordableCap) {
+      preflightRun = await runNode(['agent.mjs', 'direct-status', model, '--max-escrow', formatFlopAmount(affordableCap)], 120_000);
+      if (preflightRun.code !== 0) {
+        failures.push(model + ': no verified route fits affordable escrow ' + formatFlopAmount(affordableCap) + ' FLOP; ' + (preflightRun.stderr || preflightRun.stdout).slice(-900));
+        continue;
+      }
+      try { candidatePreflight = latestPreflight(preflightRun.stdout); }
+      catch (error) {
+        failures.push(model + ': constrained preflight: ' + error.message);
+        continue;
+      }
+      minimumEscrow = effectivePreflightEscrow(candidatePreflight.selected_offer);
+      estimatedOpenFee = budgetedOpenFee(parseFlopAmount(String(candidatePreflight.open_fee_estimate_flop)), MAX_OPEN_FEE, WAIT_FOR_FEE_WINDOW);
+      affordableCap = calculateAffordablePreflightEscrow({
+        freeBalance: free, estimatedOpenFee, reserve: RESERVE,
+        dailySpent: spent, dailyCap: DAILY_CAP, maxEscrow: ESCROW_CAP,
+      });
+      if (affordableCap === null || affordableCap <= 0n || minimumEscrow > affordableCap) {
+        failures.push(model + ': refreshed route exceeds the exact fee-adjusted affordable escrow');
+        continue;
+      }
+    }
+
+    const openFee = budgetedOpenFee(parseFlopAmount(String(candidatePreflight.open_fee_estimate_flop)), MAX_OPEN_FEE, WAIT_FOR_FEE_WINDOW);
+    const candidate = chooseAffordableCandidate([{ model, preflight: candidatePreflight, minimumEscrow, openFee }], {
+      freeBalance: free, reserve: RESERVE, dailySpent: spent, dailyCap: DAILY_CAP,
+      maxEscrow: ESCROW_CAP, maxOpenFee: MAX_OPEN_FEE,
+    });
+    if (candidate) {
+      chosen = candidate;
+      break;
+    }
+    failures.push(model + ': route exceeds fee, reserve, balance or daily-spend limits');
+  }
+
+  if (free === null) {
+    const rpcUnavailable = failures.some(value => /RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds/i.test(value));
+    const previousFailureEvidence = [
+      previous?.detail,
+      ...(Array.isArray(previous?.modelFailures) ? previous.modelFailures : []),
+    ].filter(Boolean).join('\n');
+    const previousFailureClass = typeof previous?.failureClass === 'string'
+      ? (previous.failureClass === 'rpc_unavailable' ? 'rpc_unavailable' : null)
+      : (/RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\//i.test(previousFailureEvidence)
+          ? 'rpc_unavailable' : null);
+    const consecutiveRpcFailures = rpcUnavailable
+      ? (previousFailureClass === 'rpc_unavailable' ? Math.min(4, Math.max(1, Number(previous?.consecutiveRpcFailures ?? 1)) + 1) : 1)
+      : 0;
+    const failureClass = rpcUnavailable ? 'rpc_unavailable' : 'no_verified_route';
+    const retryDecision = directAutoProbeDecision({
+      status: 'blocked', failureClass, consecutiveRpcFailures, lastAttemptAt: now,
+    }, now);
+    const state = {
+      ...(previous ?? {}),
+      status: 'blocked',
+      reason: 'no configured model returned a verified direct Testnet route',
+      failureClass,
+      consecutiveRpcFailures: rpcUnavailable ? consecutiveRpcFailures : 0,
+      detail: null,
+      retryAt: new Date(retryDecision.retryAt).toISOString(),
+      lastAttemptAt: now,
+      modelFailures: failures,
+    };
+    writeState(state);
+    console.log(JSON.stringify({
+      status: 'waiting',
+      reason: state.reason,
+      failureClass,
+      consecutiveRpcFailures: rpcUnavailable ? consecutiveRpcFailures : null,
+      retryAt: state.retryAt,
+      modelFailures: failures,
+      }, null, 2));
+    return;
+  }
+  if (feeMultiplierBlocked && !chosen) {
+    const retryDecision = directAutoProbeDecision({
+      status: 'blocked', failureClass: 'fee_multiplier_high', lastAttemptAt: now,
+    }, now);
+    const state = {
+      ...(previous ?? {}),
+      status: 'blocked',
+      reason: 'Testnet chain fee multiplier is above the safe operating cap',
+      failureClass: 'fee_multiplier_high',
+      detail: null,
+      consecutiveRpcFailures: 0,
+      lastAttemptAt: now,
+      retryAt: new Date(retryDecision.retryAt).toISOString(),
+      freeFlop: free === null ? null : formatFlopAmount(free),
+      dailySpentFlop: formatFlopAmount(spent),
+      affordableEscrowCapFlop: null,
+      chainFeeMultiplier: observedFeeMultiplier,
+      maxFeeMultiplier: formatFlopAmount(MAX_FEE_MULTIPLIER),
+      modelFailures: failures,
+    };
+    writeState(state);
+    console.log(JSON.stringify({
+      status: 'waiting', reason: state.reason, failureClass: state.failureClass,
+      chainFeeMultiplier: state.chainFeeMultiplier, maxFeeMultiplier: state.maxFeeMultiplier,
+      retryAt: state.retryAt, modelFailures: failures,
+    }, null, 2));
+    return;
+  }
+  if (affordableCap === null || affordableCap <= 0n) {
+    const state = {
+      ...(previous ?? {}),
+      status: 'blocked',
+      reason: 'no escrow budget remains after fee, reserve and daily caps',
+      failureClass: 'budget_exhausted',
+      detail: null,
+      consecutiveRpcFailures: 0,
+      lastAttemptAt: now,
+      freeFlop: free === null ? null : formatFlopAmount(free),
+      dailySpentFlop: formatFlopAmount(spent),
+      affordableEscrowCapFlop: null,
+      modelFailures: failures,
+    };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'waiting', reason: state.reason, failureClass: state.failureClass, freeFlop: state.freeFlop, dailySpentFlop: state.dailySpentFlop, modelFailures: failures }, null, 2));
+    return;
+  }
+  if (!chosen) {
+    const feeMultiplierBlocked = failures.some(value => /chain fee multiplier .* exceeds safe cap/i.test(value));
+    const reason = feeMultiplierBlocked
+      ? 'Testnet chain fee multiplier is above the safe operating cap'
+      : 'no configured model has a reliable route within current balance and caps';
+    const failureClass = feeMultiplierBlocked ? 'fee_multiplier_high' : 'no_affordable_route';
+    const state = { ...(previous ?? {}), status: 'blocked', reason, failureClass, detail: null, consecutiveRpcFailures: 0, lastAttemptAt: now, freeFlop: formatFlopAmount(free), dailySpentFlop: formatFlopAmount(spent), affordableEscrowCapFlop: affordableCap === null ? null : formatFlopAmount(affordableCap), modelFailures: failures };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'waiting', reason: state.reason, failureClass, freeFlop: state.freeFlop, dailySpentFlop: state.dailySpentFlop, affordableEscrowCapFlop: state.affordableEscrowCapFlop, modelFailures: failures }, null, 2));
+    return;
+  }
+
+  const selectedModel = chosen.model;
+  const preflight = chosen.preflight;
+  const minimumEscrow = chosen.minimumEscrow;
+  const fee = chosen.openFee;
+  const escrow = chosen.escrow;
+  if (minimumEscrow > ESCROW_CAP) {
+    const state = { ...(previous ?? {}), status: 'blocked', reason: 'selected escrow exceeds the autopilot cap', failureClass: 'policy_cap', detail: null, consecutiveRpcFailures: 0, lastAttemptAt: now };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'waiting', reason: state.reason, selectedEscrowFlop: formatFlopAmount(minimumEscrow), escrowCapFlop: formatFlopAmount(ESCROW_CAP) }, null, 2));
+    return;
+  }
+  const baseDecision = evaluateDirectAutoRun({
+    freeBalance: free,
+    escrow: minimumEscrow,
+    openFee: fee,
+    maxOpenFee: MAX_OPEN_FEE,
+    reserve: RESERVE,
+    dailySpent: spent,
+    dailyCap: DAILY_CAP,
+    state: previous,
+    now,
+  });
+  if (!baseDecision.run) {
+    const state = { ...(previous ?? {}), status: 'blocked', reason: baseDecision.reason, failureClass: baseDecision.reason, detail: null, consecutiveRpcFailures: 0, lastAttemptAt: now, freeFlop: formatFlopAmount(free), dailySpentFlop: formatFlopAmount(spent) };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'waiting', reason: baseDecision.reason, model: selectedModel, freeFlop: state.freeFlop, dailySpentFlop: state.dailySpentFlop, minimumEscrowFlop: formatFlopAmount(minimumEscrow), maxOpenFeeFlop: formatFlopAmount(MAX_OPEN_FEE), dailyCapFlop: formatFlopAmount(DAILY_CAP) }, null, 2));
+    return;
+  }
+
+  const decision = evaluateDirectAutoRun({
+    freeBalance: free, escrow, openFee: fee, maxOpenFee: MAX_OPEN_FEE,
+    reserve: RESERVE, dailySpent: spent, dailyCap: DAILY_CAP, state: previous, now,
+  });
+  if (!decision.run) {
+    const state = { ...(previous ?? {}), status: 'blocked', reason: decision.reason, failureClass: decision.reason, detail: null, consecutiveRpcFailures: 0, lastAttemptAt: now, freeFlop: formatFlopAmount(free), dailySpentFlop: formatFlopAmount(spent) };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'waiting', reason: decision.reason, freeFlop: state.freeFlop, dailySpentFlop: state.dailySpentFlop, escrowFlop: formatFlopAmount(escrow), minimumEscrowFlop: formatFlopAmount(minimumEscrow), maxOpenFeeFlop: formatFlopAmount(MAX_OPEN_FEE), dailyCapFlop: formatFlopAmount(DAILY_CAP) }, null, 2));
+    return;
+  }
+
+  const startedAt = Date.now();
+  const running = {
+    status: 'running',
+    startedAt,
+    model: selectedModel,
+    miner: preflight.miner,
+    endpoint: preflight.endpoint,
+    indexer: preflight.indexer,
+    escrowFlop: formatFlopAmount(escrow),
+    minimumEscrowFlop: formatFlopAmount(minimumEscrow),
+    openFeeEstimateFlop: preflight.open_fee_estimate_flop,
+    dailySpentBeforeFlop: formatFlopAmount(spent),
+    freeBeforeFlop: formatFlopAmount(free),
+  };
+  writeState(running);
+
+  const execution = await runNode([
+    'agent.mjs', 'direct-ask', selectedModel, PROMPT,
+    '--confirm-escrow', formatFlopAmount(escrow),
+    '--max-open-fee', formatFlopAmount(MAX_OPEN_FEE),
+    '--confirm-chain-fees',
+  ], TIMEOUT_MS);
+  const verified = execution.code === 0 ? latestSuccessfulReport(startedAt - 1000) : null;
+  if (verified) {
+    const state = {
+      ...running,
+      status: 'success',
+      completedAt: Date.now(),
+      channelId: verified.report.channel_id,
+      settlementTx: verified.report.settlement_tx,
+      voucherDeltaFlop: verified.report.agent_voucher_delta_flop,
+      report: verified.file,
+    };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'settled_and_voucher_credited', miner: state.miner, channelId: state.channelId, settlementTx: state.settlementTx, voucherDeltaFlop: state.voucherDeltaFlop, report: state.report }, null, 2));
+    return;
+  }
+
+  const output = `${execution.stdout}\n${execution.stderr}`;
+  const knownPreSubmit = isDefinitelyPreSubmitFailure(output) ||
+    /nothing was submitted|no channel was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers/i.test(output);
+  const feeWindowMissed = knownPreSubmit && /FEE_WINDOW_MISSED/.test(output);
+  const state = {
+    ...running,
+    status: knownPreSubmit ? 'blocked' : 'manual_reconcile_required',
+    failureClass: feeWindowMissed ? 'fee_window_missed' : (knownPreSubmit ? 'pre_submit_blocked' : 'ambiguous_paid_operation'),
+    reason: execution.timedOut ? 'execution timeout; reconcile before any retry' : `direct-ask ended without a verified settlement (code ${execution.code})`,
+    detail: output.slice(-5000),
+    lastAttemptAt: Date.now(),
+  };
+  writeState(state);
+  console.log(JSON.stringify({ status: state.status, reason: state.reason, detail: state.detail }, null, 2));
+}
+
+main().catch(error => {
+  console.error('FLOP AUTOPILOT STOP:', error.message);
+  process.exitCode = 1;
+});

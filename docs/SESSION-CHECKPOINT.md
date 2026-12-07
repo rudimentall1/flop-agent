@@ -1,37 +1,43 @@
 # FLOP Agent — Session Checkpoint
 
-**Checkpoint date:** 2026-12-07  
-**Repository:** `rudimentall1/flop-agent`  
-**Migration status:** Initial repository setup only; production source not imported.
+**Checkpoint date:** 2026-12-07 11:05 UTC
+**Repository:** rudimentall1/flop-agent
+**Migration status:** Production source and tests imported into the repository's main working tree; validation and commit still pending.
 
 ## Production environment
 
-- Host: `Gensyn2.play2go.cloud`
-- Installation: `/opt/flop-agent`
+- Host: Gensyn2.play2go.cloud
+- Production installation: /opt/flop-agent
 - Runtime: Node.js 24.x (previously observed as v24.18.0)
-- Production autopilot service: `flop-agent-autopilot.service`
-- Remote Desktop Commander reported the host offline at checkpoint time.
+- Autopilot timer: flop-agent-autopilot.timer
+- Monitor timer: flop-agent-monitor.timer
+- Faucet timer: flop-faucet.timer
 
-The values above are historical observations from prior sessions, not a live health check.
+The three timers were visible in systemctl list-timers --all during migration. The flop-agent-autopilot.service oneshot unit itself reported inactive between timer runs; this is not by itself evidence that the timer is disabled.
 
-## Known project characteristics
+## Repository and import
 
-- Package previously observed as `flop-agent-preflight@0.1.0`.
-- Existing scripts previously observed:
-  - `npm test` → `node --test test/*.test.mjs`
-  - `npm run check` → `node check.mjs`
-- Existing implementation includes direct Testnet route discovery, offer validation, endpoint proof checks, escrow/fee budgeting, and autopilot state handling.
-- These observations must be revalidated against the actual files after server access is restored.
+- GitHub repository: https://github.com/rudimentall1/flop-agent
+- Repository visibility: public.
+- The repository already contained an initial safety/documentation commit.
+- The original /opt/flop-agent directory was not a Git repository; no previous local Git history existed to preserve.
+- Production source files, tests, package manifests/lockfile, README, historical checkpoints, and my-project/ governance docs were copied to /opt/flop-agent-gitwork.
+- Existing file layout and runtime code were preserved; no business logic was intentionally changed.
+- The full original directory was archived before import. See docs/PRODUCTION-INVENTORY.md for archive path and SHA-256.
 
-## Known issue to investigate after import
+## Exclusions
+
+Generated reports, market cache, dependencies, backup snapshots, the separate technocore/ project, private wallet/runtime state, and live systemd configuration were not committed. They remain outside the public repository; the full pre-import archive preserves the original directory tree.
+
+## Known technical issue to investigate after migration
 
 The route-discovery path has previously reported:
 
-`offer not returned as a valid signed offer by SDK`
+offer not returned as a valid signed offer by SDK
 
-The current code path compares the candidate offer nonce against SDK-returned eligible offers after model identity, on-chain nonce, and miner calibration checks. The exact reason for SDK exclusion is not yet established.
+The current code path compares a discovered candidate nonce against SDK-returned eligible offers after model identity, on-chain nonce, and miner calibration checks. The exact reason for SDK exclusion is not yet established.
 
-A separate previously identified concern: FLOPMesh fallback discovery may only run when the primary merged candidate list is empty, rather than when primary candidates exist but all fail later validation. This must be confirmed against imported source and tested before any change.
+A separate previously identified concern: FLOPMesh fallback discovery may only run when the primary merged candidate list is empty, rather than when primary candidates exist but all fail later validation. Confirm against imported source and add regression tests before changing behavior.
 
 ## Non-negotiable safety constraints
 
@@ -41,7 +47,25 @@ A separate previously identified concern: FLOPMesh fallback discovery may only r
 - Do not initiate paid sessions or escrow during diagnostics.
 - Do not modify the live production installation during repository migration.
 - Never commit secrets, wallet material, or live runtime state.
+- Do not deploy from GitHub Actions.
 
-## Next action
+## Next steps
 
-Reconnect to Gensyn2, create and verify a timestamped backup of `/opt/flop-agent`, then perform a read-only inventory and secret scan before importing source files.
+1. Run isolated npm ci, npm test, syntax checks, and the read-only connectivity check.
+2. Review the complete Git diff and secret-scan results.
+3. Commit the imported baseline and tag it production-import-2026-12-07.
+4. Keep production unchanged until a separate reviewed fix is ready with a tested rollback plan.
+
+## Migration validation results
+
+- Isolated npm ci: PASS.
+- Unit tests: 56 passed, 0 failed.
+- Syntax check for all imported .mjs files: PASS.
+- git diff --check: PASS after correcting trailing whitespace.
+- Read-only Devnet API connectivity: PASS; two model catalog entries returned. No inference was sent. This is not proof of a currently available Testnet route or voucher earnings.
+- Secret/runtime file-class scan: no prohibited file classes found. The remaining source-pattern matches are code identifiers/logic, not private key material.
+- npm audit: one high-severity transitive ws@8.22.2 advisory (GHSA-37g9-w4hg-h9qr); fix available at ws 8.23.0 or later. Dependency update deferred to a separate reviewed change to preserve the production lockfile during import.
+
+## Current migration state
+
+Source import and validation are complete in /opt/flop-agent-gitwork. The Git baseline commit and tag are the remaining migration steps. Production /opt/flop-agent remains untouched.

@@ -1,0 +1,9 @@
+{
+  "name": "flop-agent-project-context",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FLOP Agent project context and task tracking",
+  "scripts": {
+    "check:docs": "node -e \"const fs=require('fs'); for(const f of ['AGENTS.md','PROJECT_CONTEXT.md','TASKS.md','DECISIONS.md','README.md']) { if(!fs.existsSync(f)) throw Error('Missing '+f); } console.log('Documentation files present');\""
+  }
+}

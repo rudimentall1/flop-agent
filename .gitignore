@@ -14,12 +14,19 @@
 credentials*
 secrets/
 
-# Wallets and local signing material
+# Wallet material and runtime state
 wallet/
 wallets/
 keystore/
 keyfiles/
 *.jsonl
+*.log
+logs/
+data/
+state/
+reports/
+runtime/
+*.pid
 
 # Dependencies and generated output
 node_modules/
@@ -30,16 +37,7 @@ build/
 .tmp/
 temp/
 
-# Runtime state, logs, and reports
-*.log
-logs/
-data/
-state/
-reports/
-runtime/
-*.pid
-
-# Local backups and archives
+# Backups and archives (retained separately on production host)
 backups/
 *.bak
 *.backup

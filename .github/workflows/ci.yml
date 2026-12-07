@@ -1,0 +1,29 @@
+name: FLOP Agent CI
+
+on:
+  push:
+    branches: [main, "work/**", "fix/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Syntax-check source
+        run: |
+          find . -path './node_modules' -prune -o -path './.git' -prune -o -type f -name '*.mjs' -print0 | xargs -0 -r -n1 node --check
+      - name: Run unit tests
+        run: npm test

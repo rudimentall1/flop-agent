@@ -16,7 +16,7 @@ Import the exact current FLOP Agent implementation from /opt/flop-agent into thi
 - [x] Record source inventory, backup hash, and timer/service observations in docs/PRODUCTION-INVENTORY.md.
 - [x] Run isolated npm ci, unit tests, syntax checks, and read-only connectivity check; results are documented.
 - [x] Add test-only CI for Node.js 24; no deployment credentials or workflow.
-- [ ] Commit the imported baseline and create the production-import-2026-12-07 tag.
+- [x] Publish the imported baseline to GitHub main (commit 28dcf36); create a local production-import-2026-12-07 tag on the server.
 
 ## Import rules
 

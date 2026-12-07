@@ -2,7 +2,7 @@
 
 **Checkpoint date:** 2026-12-07 11:05 UTC
 **Repository:** rudimentall1/flop-agent
-**Migration status:** Production source and tests imported into the repository's main working tree; validation and commit still pending.
+**Migration status:** Source import validated and published to GitHub main in commit 28dcf36; production remains untouched.
 
 ## Production environment
 
@@ -53,7 +53,7 @@ A separate previously identified concern: FLOPMesh fallback discovery may only r
 
 1. Run isolated npm ci, npm test, syntax checks, and the read-only connectivity check.
 2. Review the complete Git diff and secret-scan results.
-3. Commit the imported baseline and tag it production-import-2026-12-07.
+3. Continue development from GitHub main; the production-import-2026-12-07 tag is local to the Gensyn2 development clone.
 4. Keep production unchanged until a separate reviewed fix is ready with a tested rollback plan.
 
 ## Migration validation results
@@ -68,4 +68,4 @@ A separate previously identified concern: FLOPMesh fallback discovery may only r
 
 ## Current migration state
 
-Source import and validation are complete in /opt/flop-agent-gitwork. The Git baseline commit and tag are the remaining migration steps. Production /opt/flop-agent remains untouched.
+Source import and validation are complete in /opt/flop-agent-gitwork and published to GitHub main as commit 28dcf36. A local production-import-2026-12-07 tag marks the imported baseline. Production /opt/flop-agent remains untouched.

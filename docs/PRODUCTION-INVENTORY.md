@@ -57,3 +57,17 @@ The repository is the development/source-of-truth candidate. Production deployme
 - git diff --check passed after removing trailing whitespace.
 - The read-only Devnet API connectivity check succeeded and returned two model catalog entries. No inference request was sent because FLOP_API_KEY is not configured in the isolated worktree. This check does not establish a working Testnet miner route or reward accrual.
 - npm audit reports one high-severity transitive issue: ws 8.22.2, pulled through @polkadot/api -> @polkadot/rpc-provider -> @polkadot/x-ws. Advisory: GHSA-37g9-w4hg-h9qr; affected versions are below 8.23.0. A fix is available. The dependency graph was not upgraded during this exact-source migration; handle it as a separate reviewed dependency-security change and rerun the full test suite.
+
+## Post-import development follow-up — 2026-12-07
+
+The following changes were made only in /opt/flop-agent-gitwork after the source-only import. They are not deployed to /opt/flop-agent:
+
+- Pin SDK signed-offer verification to the official Testnet mailbox; use mirrors only for candidate discovery and endpoint metadata.
+- Merge primary and fallback candidates, attach mirror endpoint metadata only to matching official signed offers, and try multiple nonces for one miner.
+- Add Qwen3-14B to the autopilot default model order after a live read-only scan found a qualified route.
+- Clamp the autopilot escrow cap to the direct-session hard cap. The current host has FLOP_AUTO_MAX_ESCROW=20 and FLOP_MAX_ESCROW=20; the effective autopilot cap is 20 FLOP, subject to fee-adjusted balance, reserve and daily limits.
+- Update the lockfile's transitive ws dependency from 8.22.2 to 8.23.1 within the existing semver range. npm audit now reports zero vulnerabilities.
+- Follow-up tests: 61 passed, 0 failed. Project check and syntax checks pass.
+- Live Qwen3-14B preflight: calibrated miner, SDK-verified signed offer, endpoint proof v2 VERIFIED, reliability score 0.7182, effective minimum escrow 1.25 FLOP. Opening fee was 6.77789379860645894 FLOP while configured caps were 0.7 FLOP / multiplier 65; no transaction was submitted.
+
+Production /opt/flop-agent, its node_modules, lockfile, systemd units, timers, wallet and runtime state remain unchanged.

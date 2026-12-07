@@ -10,7 +10,9 @@ import {
   settlementIsConfirmed,
   selectRoutableOffers,
   mergeMailboxOffersWithEndpointAds,
-  isRetryableIndexerError,
+  mergeOfferDiscoverySources,
+  attachFallbackEndpointsToPrimaryOffers,
+  offerVerificationIndexer,
   hasSufficientSessionBalance,
   hasVoucherTransferSupport,
   mergeReliabilityMaps,
@@ -22,7 +24,8 @@ import {
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
 const PASSWORD_FILE = '/root/.flop/faucet-password';
 const WALLET_ADDRESS = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
-const INDEXER = process.env.FLOP_INDEXER_URL ?? 'https://mailbox.testnet.flop.network';
+const OFFICIAL_OFFER_INDEXER = 'https://mailbox.testnet.flop.network';
+const DISCOVERY_INDEXER = process.env.FLOP_INDEXER_URL ?? OFFICIAL_OFFER_INDEXER;
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 const ENDPOINT_DIRECTORY = process.env.FLOP_ENDPOINT_DIRECTORY_URL ?? 'https://flopmesh.com';
 // Same official Testnet host; HTTP is used only for read-only preflight.
@@ -308,11 +311,22 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     let mailboxStatus = 'unavailable';
     let mailboxError = null;
     try {
-      mailboxRows = await fetchAllOfferRows(INDEXER, modelHashHint, finalizedBlock + 1n);
-      mailboxStatus = `HTTP 200; ${mailboxRows.length} signed-offer rows`;
+      mailboxRows = await fetchAllOfferRows(OFFICIAL_OFFER_INDEXER, modelHashHint, finalizedBlock + 1n);
+      mailboxStatus = 'official mailbox HTTP 200; ' + mailboxRows.length + ' signed-offer rows';
     } catch (error) {
       mailboxError = error.message;
       mailboxStatus = error.message;
+    }
+
+    let configuredDiscoveryRows = [];
+    let configuredDiscoveryStatus = 'same as official mailbox';
+    if (DISCOVERY_INDEXER !== OFFICIAL_OFFER_INDEXER) {
+      try {
+        configuredDiscoveryRows = await fetchAllOfferRows(DISCOVERY_INDEXER, modelHashHint, finalizedBlock + 1n);
+        configuredDiscoveryStatus = String(configuredDiscoveryRows.length) + ' untrusted discovery rows from ' + DISCOVERY_INDEXER;
+      } catch (error) {
+        configuredDiscoveryStatus = 'unavailable (' + error.message + ')';
+      }
     }
 
     const mailboxReliability = new Map();
@@ -334,6 +348,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     const reliabilityFeedStatus = `mailbox facts ${mailboxReliability.size}; ${explorerReliabilityStatus}; merged ${reliabilityByMiner.size} miners`;
 
     let candidateRows = [];
+    let endpointAdsCache = [];
     let endpointDirectoryStatus = 'not queried';
     if (mailboxRows.length > 0) {
       try {
@@ -341,27 +356,37 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         const endpointResponse = await fetch(endpointUrl, { signal: AbortSignal.timeout(15000) });
         if (!endpointResponse.ok) throw new Error(`endpoint directory HTTP ${endpointResponse.status}`);
         const endpointFeed = await endpointResponse.json();
-        const endpointAds = endpointFeed.data ?? [];
-        endpointDirectoryStatus = `${endpointFeed.readyCount ?? endpointAds.length} ready endpoint ads from ${ENDPOINT_DIRECTORY}`;
-        candidateRows = mergeMailboxOffersWithEndpointAds(mailboxRows, endpointAds, model, modelHashHint)
-          .map(row => ({ ...row, indexerUrl: INDEXER }));
+        endpointAdsCache = endpointFeed.data ?? [];
+        endpointDirectoryStatus = `${endpointFeed.readyCount ?? endpointAdsCache.length} ready endpoint ads from ${ENDPOINT_DIRECTORY}`;
+        candidateRows = mergeMailboxOffersWithEndpointAds(mailboxRows, endpointAdsCache, model, modelHashHint)
+          .map(row => ({ ...row, indexerUrl: OFFICIAL_OFFER_INDEXER }));
       } catch (error) {
         endpointDirectoryStatus = `unavailable (${error.message})`;
       }
     }
 
-    let offerSource = INDEXER;
-    let discoveryStatus = `primary mailbox: ${mailboxStatus}; endpoint directory: ${endpointDirectoryStatus}`;
-    if (candidateRows.length === 0) {
-      try {
-        const fallbackRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
-        candidateRows = fallbackRows.map(row => ({ ...row, indexerUrl: FLOPMESH_INDEXER }));
-        offerSource = FLOPMESH_INDEXER;
-        discoveryStatus += `; fallback FLOPMesh: ${candidateRows.length} rows`;
-      } catch (error) {
-        discoveryStatus += `; fallback FLOPMesh failed: ${error.message}`;
-      }
+    const primaryCandidateRows = candidateRows.map(row => ({ ...row, indexerUrl: OFFICIAL_OFFER_INDEXER }));
+    const configuredCandidateRows = mergeMailboxOffersWithEndpointAds(
+      configuredDiscoveryRows, endpointAdsCache, model, modelHashHint,
+    ).map(row => ({ ...row, indexerUrl: DISCOVERY_INDEXER }));
+    let fallbackCandidateRows = [];
+    let fallbackDirectoryStatus = 'not queried';
+    try {
+      fallbackCandidateRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
+      fallbackDirectoryStatus = String(fallbackCandidateRows.length) + ' candidate rows from ' + FLOPMESH_INDEXER;
+    } catch (error) {
+      fallbackDirectoryStatus = 'unavailable (' + error.message + ')';
     }
+    const fallbackEndpointCandidates = attachFallbackEndpointsToPrimaryOffers(
+      mailboxRows, fallbackCandidateRows, model, modelHashHint,
+    ).map(row => ({ ...row, indexerUrl: OFFICIAL_OFFER_INDEXER }));
+    candidateRows = mergeOfferDiscoverySources(
+      primaryCandidateRows,
+      [...configuredCandidateRows, ...fallbackEndpointCandidates],
+    );
+    const discoveryStatus = 'official mailbox: ' + mailboxStatus + '; configured discovery: ' + configuredDiscoveryStatus +
+      '; endpoint directory: ' + endpointDirectoryStatus + '; fallback discovery: ' + fallbackDirectoryStatus +
+      '; merged candidates: ' + candidateRows.length;
     if (candidateRows.length === 0) {
       throw new Error(`No fresh ${model} offers have a matching ready endpoint. ${discoveryStatus}`);
     }
@@ -374,36 +399,21 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     let selectedRoute = null;
     let identityCache = null;
     const failures = [];
-    const seenMiners = new Set();
+    const seenCandidates = new Set();
     for (const candidate of candidates) {
       const miner = candidate.offer.miner;
       const endpoint = candidate.endpoint;
-      if (seenMiners.has(miner)) continue;
-      seenMiners.add(miner);
+      const candidateKey = miner.toLowerCase() + ':' + String(candidate.offer.nonce);
+      if (seenCandidates.has(candidateKey)) continue;
+      seenCandidates.add(candidateKey);
       try {
+        const verificationIndexerUrl = offerVerificationIndexer(candidate.indexerUrl, OFFICIAL_OFFER_INDEXER);
         const runtimeOptions = {
           api, signer: pair, miner, model, maxFlop: escrowCap,
           maxDurationSeconds: MAX_DURATION_SECONDS, via: 'offer',
-          endpoint, indexerUrl: candidate.indexerUrl ?? offerSource,
+          endpoint, indexerUrl: verificationIndexerUrl,
         };
         const runtime = await createDirectSessionRuntime(runtimeOptions);
-        let activeIndexerUrl = runtimeOptions.indexerUrl;
-        let runtimeOffers = runtime.offers.bind(runtime);
-        let fallbackRuntime = null;
-        runtime.offers = async identity => {
-          try {
-            return await runtimeOffers(identity);
-          } catch (error) {
-            if (!isRetryableIndexerError(error) || activeIndexerUrl === FLOPMESH_INDEXER) throw error;
-            if (!fallbackRuntime) {
-              fallbackRuntime = await createDirectSessionRuntime({ ...runtimeOptions, indexerUrl: FLOPMESH_INDEXER });
-            }
-            activeIndexerUrl = FLOPMESH_INDEXER;
-            runtimeOffers = fallbackRuntime.offers.bind(fallbackRuntime);
-            runtime.offers = runtimeOffers;
-            return runtimeOffers(identity);
-          }
-        };
         const identity = identityCache ?? await runtime.resolveIdentity();
         identityCache = identity;
         if (candidate.offer.modelHash.toLowerCase() !== u8aToHex(identity.modelHash).toLowerCase()) {
@@ -431,7 +441,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           offer.nonce.toString() === String(candidate.offer.nonce)
         );
         if (!selected) {
-          failures.push(`${miner}: offer not returned as a valid signed offer by SDK`);
+          const candidateNonce = String(candidate.offer.nonce);
+          const noncePresent = offers.some(({ offer }) => offer.nonce.toString() === candidateNonce);
+          failures.push(`${miner}: offer not returned as a valid signed offer by SDK (candidate nonce ${candidateNonce}; SDK offers ${offers.length}; eligible ${eligibleOffers.length}; nonce present ${noncePresent}; required duration ${runtime.maxDuration}; finalized block ${finalizedBlock})`);
           continue;
         }
         const enclaveKey = selected.offer.enclaveKey;
@@ -449,14 +461,14 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: endpoint proof not ready or identity mismatch`);
           continue;
         }
-        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, proven, miner, endpoint, candidate, indexerUrl: activeIndexerUrl };
+        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, proven, miner, endpoint, candidate, indexerUrl: verificationIndexerUrl };
         break;
       } catch (error) {
         failures.push(`${miner}: ${error.message}`);
       }
     }
     if (!selectedRoute) {
-      throw new Error(`No verified direct Testnet route found after checking ${seenMiners.size} miners. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
+      throw new Error(`No verified direct Testnet route found after checking ${seenCandidates.size} signed offers. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
     }
 
     const { runtime, identity, calibrated, eligibleOffers, selected, proven, miner, endpoint, candidate, indexerUrl } = selectedRoute;

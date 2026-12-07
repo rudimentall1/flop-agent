@@ -200,6 +200,69 @@ export function effectiveOfferEscrow(row) {
   return [offerMin, directoryMin, recommended].reduce((max, value) => value > max ? value : max, 0n);
 }
 
+// Primary mailbox rows take precedence for a given signed offer. FLOPMesh may
+// discover additional candidates, but its listing is never authoritative for signatures.
+export function mergeOfferDiscoverySources(primaryRows, fallbackRows) {
+  const merged = [];
+  const seen = new Set();
+  for (const [source, rows] of [['primary', primaryRows], ['fallback', fallbackRows]]) {
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const miner = String(row?.offer?.miner ?? '').toLowerCase();
+      const nonce = String(row?.offer?.nonce ?? '');
+      const key = miner && nonce ? miner + ':' + nonce : null;
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      merged.push({ ...row, discoverySource: row.discoverySource ?? source });
+    }
+  }
+  return merged;
+}
+
+// Reuse a mirror's live endpoint advertisement, but replace its offer and
+// signature with the matching official mailbox row before any SDK verification.
+export function attachFallbackEndpointsToPrimaryOffers(primaryOfferRows, fallbackRows, modelSlug, modelHash) {
+  if (!Array.isArray(primaryOfferRows) || !Array.isArray(fallbackRows)) return [];
+  const expectedHash = String(modelHash).toLowerCase();
+  const routes = new Map();
+  for (const route of fallbackRows) {
+    const offer = route?.offer;
+    const miner = String(offer?.miner ?? '');
+    if (!miner || String(offer.modelHash ?? '').toLowerCase() !== expectedHash ||
+        route.routable !== true || route.capacity_fits !== true ||
+        Number(route.capacity_free_slots ?? 0) <= 0 ||
+        typeof route.endpoint !== 'string' || !route.endpoint.startsWith('https://')) continue;
+    const current = routes.get(miner);
+    if (!current || Number(route.capacity_free_slots) > Number(current.capacity_free_slots)) routes.set(miner, route);
+  }
+  return primaryOfferRows.flatMap(row => {
+    const offer = row?.offer;
+    if (!offer || String(offer.modelHash ?? '').toLowerCase() !== expectedHash) return [];
+    const route = routes.get(String(offer.miner ?? ''));
+    if (!route) return [];
+    return [{
+      ...row,
+      endpoint: route.endpoint,
+      model_slug: modelSlug,
+      routable: true,
+      capacity_fits: true,
+      capacity_free_slots: Number(route.capacity_free_slots),
+      minEscrowFlop: route.minEscrowFlop ?? null,
+      recommendedEscrowFlop: route.recommendedEscrowFlop ?? null,
+      discoverySource: 'fallback_endpoint',
+    }];
+  });
+}
+
+// Signed offer verification must use the official mailbox. Some mirrors do
+// not implement the SDK's miner-filtered /api/session-offers query correctly.
+export function offerVerificationIndexer(_candidateIndexerUrl, authoritativeIndexerUrl) {
+  if (typeof authoritativeIndexerUrl !== 'string' || !authoritativeIndexerUrl.trim()) {
+    throw new Error('authoritative signed-offer verification indexer is required');
+  }
+  return authoritativeIndexerUrl;
+}
+
 export function mergeMailboxOffersWithEndpointAds(offers, endpointAds, modelSlug, modelHash) {
   if (!Array.isArray(offers) || !Array.isArray(endpointAds)) return [];
   const expectedHash = String(modelHash).toLowerCase();
@@ -293,6 +356,14 @@ export function maxAffordableEscrow({ freeBalance, minEscrow, openFee, reserve, 
   const dailyLimit = dailyCap - dailySpent;
   const target = [maxEscrow, balanceLimit, dailyLimit].reduce((minimum, value) => value < minimum ? value : minimum);
   return target >= minEscrow ? target : null;
+}
+
+export function clampAutopilotEscrowCap(autopilotCap, directSessionCap) {
+  if (typeof autopilotCap !== 'bigint' || typeof directSessionCap !== 'bigint' ||
+      autopilotCap <= 0n || directSessionCap <= 0n) {
+    throw new Error('autopilot and direct-session escrow caps must be positive bigint values');
+  }
+  return autopilotCap < directSessionCap ? autopilotCap : directSessionCap;
 }
 
 export function calculateAffordablePreflightEscrow({ freeBalance, estimatedOpenFee, reserve, dailySpent, dailyCap, maxEscrow }) {

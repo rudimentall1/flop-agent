@@ -1,8 +1,8 @@
 # FLOP Agent — Session Checkpoint
 
-**Checkpoint date:** 2026-12-07 11:05 UTC
+**Checkpoint date:** 2026-12-07 12:00 UTC
 **Repository:** rudimentall1/flop-agent
-**Migration status:** Source import validated and published to GitHub main in commit 28dcf36; production remains untouched.
+**Migration status:** Source import is published; follow-up routing, autopilot and dependency fixes are being validated in /opt/flop-agent-gitwork. Production remains untouched.
 
 ## Production environment
 
@@ -29,15 +29,46 @@ The three timers were visible in systemctl list-timers --all during migration. T
 
 Generated reports, market cache, dependencies, backup snapshots, the separate technocore/ project, private wallet/runtime state, and live systemd configuration were not committed. They remain outside the public repository; the full pre-import archive preserves the original directory tree.
 
-## Known technical issue to investigate after migration
+## 2026-12-07 follow-up — routing, autopilot and security
 
-The route-discovery path has previously reported:
+### Resolved routing defects
 
-offer not returned as a valid signed offer by SDK
+- FLOP_INDEXER_URL was set to https://flopmesh.com in the shell environment. The old code treated that mirror as the SDK verification indexer. The SDK's miner-filtered /api/session-offers query returned an empty list from this mirror even though the same signed offer existed in the official mailbox.
+- SDK signature and nonce verification are now pinned to https://mailbox.testnet.flop.network regardless of discovery mirror configuration.
+- Primary and mirror discovery candidates are merged instead of consulting fallback only when the primary joined list is empty.
+- When a mirror has a ready endpoint but the official offer has a newer nonce, the route metadata can be paired with the official mailbox offer. The mirror's offer and signature are discarded; the SDK verifies the official signed offer, on-chain nonce, model identity, calibration and endpoint proof.
+- Candidate iteration now deduplicates by miner + nonce, not miner alone. A used/invalid nonce no longer prevents trying another fresh offer from the same miner.
+- Regression tests cover source merging, official signature-source pinning, fallback endpoint pairing and route safety checks.
 
-The current code path compares a discovered candidate nonce against SDK-returned eligible offers after model identity, on-chain nonce, and miner calibration checks. The exact reason for SDK exclusion is not yet established.
+### Live Testnet market snapshot
 
-A separate previously identified concern: FLOPMesh fallback discovery may only run when the primary merged candidate list is empty, rather than when primary candidates exist but all fail later validation. Confirm against imported source and add regression tests before changing behavior.
+- Read-only finalized-head scan found a viable Qwen3-14B route at block 1007608.
+- Miner: 5CMV6XE1R1nCoc2wCdni6Hy2GFJ4T55QAdbwbYHsaTUjrqRr.
+- Endpoint: https://m37.flopmesh.com.
+- Reliability score: 0.7182; calibrated: true; endpoint proof v2: VERIFIED.
+- Effective minimum escrow: 1.25 FLOP; 19 free endpoint slots at the preflight snapshot.
+- The scan found 47 candidates passing the 0.55 reliability floor for Qwen3-14B. Qwen3-4B, Qwen3-8B and Qwen3-1.7B had no candidates passing all current reliability/escrow filters at that snapshot.
+- Qwen3-14B preflight opening-fee estimate was 6.77789379860645894 FLOP at chain multiplier 596.773275084834032885. The live autopilot caps are 0.7 FLOP / multiplier 65, with a 420-second fee-window wait. The fee window was not open; no transaction was submitted.
+- Agent voucher balance observed: 27.444771945618745038. Free native balance observed: 10.713745113889731052.
+
+### Autopilot changes
+
+- Default model order now includes Qwen3-14B first, then Qwen3-4B and Qwen3-1.7B. This makes the newly verified, more reliable model available to the bounded autopilot.
+- The host has FLOP_AUTO_MAX_ESCROW=20 and FLOP_MAX_ESCROW=20. The autopilot now clamps its own cap to the direct-session hard cap, preventing future configuration drift from selecting an escrow the direct-ask command would reject. The current effective autopilot cap is 20 FLOP, subject to balance, fee, reserve and daily limits.
+
+### Dependency security
+
+- The imported lockfile had ws@8.22.2, affected by GHSA-37g9-w4hg-h9qr.
+- In the isolated development worktree, ws was updated within its existing semver range to 8.23.1.
+- npm audit now reports zero vulnerabilities. The production node_modules and production lockfile were not changed.
+
+### Validation
+
+- Unit tests: 61 passed, 0 failed.
+- npm run check: Devnet API connected; inference remains untested because FLOP_API_KEY is not configured in the isolated worktree.
+- node --check: all tracked .mjs files pass.
+- npm audit: 0 vulnerabilities after ws@8.23.1 update.
+- Live Qwen3-14B preflight verified route and proof but was read-only. No escrow, inference, faucet claim or transaction was submitted.
 
 ## Non-negotiable safety constraints
 
@@ -51,21 +82,20 @@ A separate previously identified concern: FLOPMesh fallback discovery may only r
 
 ## Next steps
 
-1. Run isolated npm ci, npm test, syntax checks, and the read-only connectivity check.
-2. Review the complete Git diff and secret-scan results.
-3. Continue development from GitHub main; the production-import-2026-12-07 tag is local to the Gensyn2 development clone.
-4. Keep production unchanged until a separate reviewed fix is ready with a tested rollback plan.
+1. Review the complete follow-up Git diff and secret-scan results.
+2. Commit and publish the follow-up changes to GitHub main after final CI verification.
+3. Keep the production installation isolated; deployment requires separate explicit approval and rollback planning.
 
 ## Migration validation results
 
 - Isolated npm ci: PASS.
-- Unit tests: 56 passed, 0 failed.
+- Unit tests at initial import: 56 passed, 0 failed; follow-up suite: 61 passed, 0 failed.
 - Syntax check for all imported .mjs files: PASS.
 - git diff --check: PASS after correcting trailing whitespace.
 - Read-only Devnet API connectivity: PASS; two model catalog entries returned. No inference was sent. This is not proof of a currently available Testnet route or voucher earnings.
 - Secret/runtime file-class scan: no prohibited file classes found. The remaining source-pattern matches are code identifiers/logic, not private key material.
-- npm audit: one high-severity transitive ws@8.22.2 advisory (GHSA-37g9-w4hg-h9qr); fix available at ws 8.23.0 or later. Dependency update deferred to a separate reviewed change to preserve the production lockfile during import.
+- npm audit at initial import found ws@8.22.2 (GHSA-37g9-w4hg-h9qr); isolated follow-up updated it to ws@8.23.1 and npm audit now reports zero vulnerabilities.
 
 ## Current migration state
 
-Source import and validation are complete in /opt/flop-agent-gitwork and published to GitHub main as commit 28dcf36. A local production-import-2026-12-07 tag marks the imported baseline. Production /opt/flop-agent remains untouched.
+Source import is published to GitHub main as commit 28dcf36. Follow-up fixes and ws dependency update are currently isolated in /opt/flop-agent-gitwork and await final commit/CI verification. Production /opt/flop-agent remains untouched.

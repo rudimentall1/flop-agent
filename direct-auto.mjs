@@ -1,15 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, clampAutopilotEscrowCap } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
 const STATE_FILE = '/root/.flop/direct-auto-state.json';
-const MODELS = (process.env.FLOP_AUTO_MODELS ?? 'qwen/qwen3-4b,qwen/qwen3-1.7b').split(',').map(value => value.trim()).filter(Boolean);
+const MODELS = (process.env.FLOP_AUTO_MODELS ?? 'qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-1.7b').split(',').map(value => value.trim()).filter(Boolean);
 // Vouchers equal the settled escrow while the opening fee is per session, so one large session
-// beats several small ones. Requires FLOP_MAX_ESCROW (direct-testnet.mjs) to be at least this value.
-const ESCROW_CAP = parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '5');
+// beats several small ones. Clamp the auto cap to the direct-ask hard cap to prevent config drift.
+const ESCROW_CAP = clampAutopilotEscrowCap(
+  parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '5'),
+  parseFlopAmount(process.env.FLOP_MAX_ESCROW ?? '5'),
+);
 // `let`: raised to the keepalive caps for one run when the faucet needs a settled spend.
 let MAX_OPEN_FEE = parseFlopAmount(process.env.FLOP_MAX_OPEN_FEE ?? '0.09');
 let MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '2.5');
@@ -187,7 +190,7 @@ async function main() {
     MAX_FEE_MULTIPLIER = parseFlopAmount(KEEPALIVE_MAX_FEE_MULTIPLIER);
     process.env.FLOP_MAX_FEE_MULTIPLIER = KEEPALIVE_MAX_FEE_MULTIPLIER; // inherited by direct-ask
   }
-  console.log(JSON.stringify({ policy: keepalive.needed ? 'faucet_keepalive' : 'cheap_window', reason: keepalive.reason, maxOpenFeeFlop: formatFlopAmount(MAX_OPEN_FEE), maxFeeMultiplier: formatFlopAmount(MAX_FEE_MULTIPLIER) }));
+  console.log(JSON.stringify({ policy: keepalive.needed ? 'faucet_keepalive' : 'cheap_window', reason: keepalive.reason, maxOpenFeeFlop: formatFlopAmount(MAX_OPEN_FEE), maxFeeMultiplier: formatFlopAmount(MAX_FEE_MULTIPLIER), maxEscrowFlop: formatFlopAmount(ESCROW_CAP), models: MODELS }));
 
   const spent = dailySuccessfulSpend();
   const failures = [];

@@ -1,5 +1,15 @@
 > **Repository status (2026-12-07):** Production source and tests have been imported without changing the live /opt/flop-agent installation. The original source directory was not a Git repository, so no previous Git history existed. See [production import inventory](docs/PRODUCTION-INVENTORY.md) and [session checkpoint](docs/SESSION-CHECKPOINT.md). This public repository is a development boundary; commits do not deploy to production.
 
+## Latest operating snapshot — 2026-12-07
+
+The live Testnet market now has a qualified Qwen3-14B route: miner 5CMV6XE1R1nCoc2wCdni6Hy2GFJ4T55QAdbwbYHsaTUjrqRr at https://m37.flopmesh.com, reliability score 0.7182, calibrated, endpoint proof v2 verified, effective minimum escrow 1.25 FLOP and 19 free slots at the preflight snapshot. The route was verified read-only at finalized block 1007608.
+
+The opening fee was 6.77789379860645894 FLOP while the autopilot's normal caps were 0.7 FLOP and fee multiplier 65. The fee window was not open, so no transaction or inference was submitted. The bounded autopilot default model order now includes Qwen3-14B first. Its escrow ceiling is clamped to the direct-session cap (currently 20 FLOP on the host), even if FLOP_AUTO_MAX_ESCROW is configured higher.
+
+Routing fixes now keep signed-offer verification pinned to the official mailbox, use FLOPMesh only for discovery/endpoint metadata, pair mirror endpoints with official signed offers, and iterate multiple nonces per miner. The isolated development lockfile now uses ws 8.23.1; npm audit reports zero vulnerabilities. Latest suite: 61 tests passed.
+
+All these follow-up changes remain in the isolated development worktree until committed and separately approved for deployment. The live /opt/flop-agent installation and systemd timers were not changed.
+
 # FLOP Agent — Devnet Gateway + Testnet Direct Miner
 
 This project keeps the existing Devnet Gateway client and adds a separate, fail-closed direct Testnet miner route. It is an agent client, not a GPU miner or validator.
@@ -48,7 +58,7 @@ This checks the wallet, pinned RPC/genesis, on-chain model identity, miner calib
 Paid direct request uses the verified activation block 448897 by default. First run `direct-status`, then use:
 
 ```bash
-node agent.mjs direct-ask qwen/qwen3-4b "prompt" \
+node agent.mjs direct-ask qwen/qwen3-14b "prompt" \
   --confirm-escrow 5 \
   --max-open-fee <FLOP-cap-from-preflight> \
   --confirm-chain-fees

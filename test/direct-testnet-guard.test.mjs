@@ -158,6 +158,61 @@ test('requires exact explicit escrow confirmation', () => {
 });
 
 
+test('keeps fallback discovery candidates alongside primary candidates without duplicating signed nonces', async () => {
+  const { mergeOfferDiscoverySources } = await import('../direct-testnet-guard.mjs');
+  const primary = { offer: { miner: 'same-miner', nonce: '10' }, endpoint: 'https://primary.example' };
+  const fallbackDuplicate = { offer: { miner: 'same-miner', nonce: '10' }, endpoint: 'https://fallback.example' };
+  const fallbackSameMinerNewNonce = { offer: { miner: 'same-miner', nonce: '12' }, endpoint: 'https://fallback-new-nonce.example' };
+  const fallbackOnly = { offer: { miner: 'fallback-miner', nonce: '11' }, endpoint: 'https://fallback-only.example' };
+  const merged = mergeOfferDiscoverySources([primary], [fallbackDuplicate, fallbackSameMinerNewNonce, fallbackOnly]);
+  assert.deepEqual(merged.map(row => [row.offer.miner, row.offer.nonce, row.discoverySource, row.endpoint]), [
+    ['same-miner', '10', 'primary', 'https://primary.example'],
+    ['same-miner', '12', 'fallback', 'https://fallback-new-nonce.example'],
+    ['fallback-miner', '11', 'fallback', 'https://fallback-only.example'],
+  ]);
+});
+
+test('pairs fresh official signed offers with a matching fallback endpoint without trusting the fallback offer', async () => {
+  const { attachFallbackEndpointsToPrimaryOffers } = await import('../direct-testnet-guard.mjs');
+  const official = [
+    { offer: { miner: 'miner-a', modelHash: '0xmodel', nonce: 'fresh-2' }, minerSignature: 'official-signature' },
+  ];
+  const fallback = [
+    { offer: { miner: 'miner-a', modelHash: '0xmodel', nonce: 'stale-1' }, minerSignature: 'mirror-signature',
+      endpoint: 'https://miner.example', model_slug: 'qwen/qwen3-1.7b', routable: true, capacity_fits: true,
+      capacity_free_slots: 2, recommendedEscrowFlop: '0.5' },
+  ];
+  const paired = attachFallbackEndpointsToPrimaryOffers(official, fallback, 'qwen/qwen3-1.7b', '0xmodel');
+  assert.equal(paired.length, 1);
+  assert.equal(paired[0].offer.nonce, 'fresh-2');
+  assert.equal(paired[0].minerSignature, 'official-signature');
+  assert.equal(paired[0].endpoint, 'https://miner.example');
+  assert.equal(paired[0].discoverySource, 'fallback_endpoint');
+});
+
+test('does not pair fallback endpoints when the route is not ready, HTTPS, capacity-positive and model-matched', async () => {
+  const { attachFallbackEndpointsToPrimaryOffers } = await import('../direct-testnet-guard.mjs');
+  const official = [{ offer: { miner: 'miner-a', modelHash: '0xmodel', nonce: 'fresh' } }];
+  const base = { offer: { miner: 'miner-a', modelHash: '0xmodel', nonce: 'old' }, endpoint: 'https://miner.example',
+    model_slug: 'qwen/qwen3-1.7b', routable: true, capacity_fits: true, capacity_free_slots: 1 };
+  for (const bad of [
+    { ...base, routable: false },
+    { ...base, capacity_fits: false },
+    { ...base, capacity_free_slots: 0 },
+    { ...base, endpoint: 'http://miner.example' },
+    { ...base, offer: { ...base.offer, modelHash: '0xother' } },
+  ]) {
+    assert.deepEqual(attachFallbackEndpointsToPrimaryOffers(official, [bad], 'qwen/qwen3-1.7b', '0xmodel'), []);
+  }
+});
+
+test('always verifies fallback-discovered signed offers against the primary mailbox', async () => {
+  const { offerVerificationIndexer } = await import('../direct-testnet-guard.mjs');
+  assert.equal(offerVerificationIndexer('https://flopmesh.com', 'https://mailbox.testnet.flop.network'), 'https://mailbox.testnet.flop.network');
+  assert.equal(offerVerificationIndexer('https://mailbox.testnet.flop.network', 'https://mailbox.testnet.flop.network'), 'https://mailbox.testnet.flop.network');
+  assert.throws(() => offerVerificationIndexer('https://flopmesh.com', ''), /authoritative.*indexer/i);
+});
+
 test('joins official mailbox offers only to ready matching FLOPMesh endpoint ads', () => {
   const offer = (miner, modelHash = '0xmodel') => ({
     offer: { miner, modelHash, minEscrow: '3000000000000000000', maxDuration: '1200', expiry: '600100', maxTurns: 1024 },
@@ -260,6 +315,15 @@ test('requires a settled compute since the last refill when rollover requires sp
   assert.equal(canRequestAgentRefill({ rolloverRequiresSpend: false, settledComputeAfterGrant: false }), true);
 });
 
+
+test('caps autopilot escrow at the direct-session hard limit', async () => {
+  const { clampAutopilotEscrowCap, parseFlopAmount } = await import('../direct-testnet-guard.mjs');
+  assert.equal(clampAutopilotEscrowCap(parseFlopAmount('20'), parseFlopAmount('5')), parseFlopAmount('5'));
+  assert.equal(clampAutopilotEscrowCap(parseFlopAmount('3'), parseFlopAmount('5')), parseFlopAmount('3'));
+  assert.equal(clampAutopilotEscrowCap(parseFlopAmount('20'), parseFlopAmount('20')), parseFlopAmount('20'));
+  assert.throws(() => clampAutopilotEscrowCap(0n, parseFlopAmount('5')), /positive/i);
+  assert.throws(() => clampAutopilotEscrowCap(parseFlopAmount('5'), 0n), /positive/i);
+});
 
 test('direct autopilot spends only inside escrow, fee, reserve and daily caps', async () => {
   const { evaluateDirectAutoRun } = await import('../direct-testnet-guard.mjs');

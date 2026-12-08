@@ -15,7 +15,83 @@ import {
   evaluateDirectAutoRun,
   nextFaucetClaimAction,
   nextFaucetNonce,
+  classifyFaucetClaimResult,
+  isRpcUnavailableText,
+  latestFaucetGrant,
+  activeAvoidMiners,
+  parseAvoidMiners,
 } from '../direct-testnet-guard.mjs';
+
+test('finds the latest faucet grant to the wallet in explorer transactions', () => {
+  const W = '5Wallet', F = '5Faucet';
+  const batch = (timestamp, dest, value, extra = {}) => ({ success: true, method: 'batchAll', sender: F, timestamp, hash: '0x' + timestamp,
+    params: [[{ method: 'transferKeepAlive', args: { dest: { Id: '5Other' }, value: '1,000,000,000,000,000,000' } },
+              { method: 'transferKeepAlive', args: { dest: { Id: dest }, value } }]], ...extra });
+  const ten = '10,000,000,000,000,000,000';
+  const found = latestFaucetGrant([batch(100, W, ten), batch(300, W, ten), batch(200, W, ten)], W, F);
+  assert.deepEqual([found.timestamp, found.valueRaw], [300, '10000000000000000000']);
+  assert.equal(latestFaucetGrant([batch(500, '5Other2', ten)], W, F), null);
+  assert.equal(latestFaucetGrant([batch(500, W, ten, { success: false })], W, F), null);
+  assert.equal(latestFaucetGrant([batch(500, W, ten, { sender: '5Impostor' })], W, F), null);
+  assert.equal(latestFaucetGrant([batch(500, W, '0')], W, F), null);
+  assert.equal(latestFaucetGrant(null, W, F), null);
+});
+
+test('a lost faucet response is an unknown outcome (same nonce), not a refusal', () => {
+  assert.equal(classifyFaucetClaimResult({ success: false, outcome: 'refused', status: null, error: 'TypeError: fetch failed' }), 'unknown');
+  assert.equal(classifyFaucetClaimResult({ success: false, status: null, error: 'The operation was aborted due to timeout' }), 'unknown');
+  assert.equal(classifyFaucetClaimResult({ success: false, outcome: 'unknown', status: 503 }), 'unknown');
+  assert.equal(classifyFaucetClaimResult({ success: false, status: 503, reason: 'faucet_busy', error: 'Faucet busy' }), 'refused');
+  assert.equal(classifyFaucetClaimResult({ success: false, status: 403, reason: 'agent_spend_missing' }), 'refused');
+  assert.equal(classifyFaucetClaimResult({ success: true, status: 200 }), 'accepted');
+  // An unknown outcome is reconciled with the same nonce after the retry window, never a 24 h wait.
+  const t = 1_800_000_000_000;
+  assert.equal(nextFaucetClaimAction({ status: 'unknown', attempts: 1, lastAttemptAt: t }, t + 301_000), 'reconcile');
+});
+
+test('regression: the post-settlement report code has u8aToHex in scope', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(new URL('../direct-testnet.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('export async function runDirectTestnetCli');
+  assert.ok(start > 0);
+  const body = source.slice(start);
+  const firstUse = body.indexOf('u8aToHex(');
+  const importAt = body.indexOf("const { u8aToHex } = await import(sdk.polkadot.utilUrl)");
+  assert.ok(firstUse > 0, 'report code uses u8aToHex');
+  assert.ok(importAt > 0 && importAt < firstUse, 'u8aToHex must be imported in runDirectTestnetCli before its first use');
+});
+
+test('capacity races retry within a minute and avoid the rejecting miner for a while', () => {
+  const now = 1_800_000_000_000;
+  const race = { status: 'blocked', failureClass: 'capacity_race', lastAttemptAt: now - 70_000 };
+  assert.equal(directAutoProbeDecision(race, now).run, true);
+  assert.equal(directAutoProbeDecision({ ...race, lastAttemptAt: now - 10_000 }, now).run, false);
+  assert.equal(directAutoProbeDecision({ ...race, failureClass: 'dispatch_rejected', lastAttemptAt: now - 6 * 60_000 }, now).run, true);
+  const caps = { freeBalance: X('20'), escrow: X('5'), openFee: X('0.01'), maxOpenFee: X('0.2'), reserve: X('0.5'), dailySpent: 0n, dailyCap: X('40'), now };
+  assert.equal(evaluateDirectAutoRun({ ...caps, state: { ...race, lastAttemptAt: now - 1000 } }).run, true);
+  const avoid = activeAvoidMiners({ A: now + 60_000, B: now - 1, C: 'x' }, now);
+  assert.deepEqual(Object.keys(avoid), ['A']);
+  assert.deepEqual([...parseAvoidMiners(' A, ,B ')], ['A', 'B']);
+  assert.equal(parseAvoidMiners(undefined).size, 0);
+});
+
+test('a missing miner route is rechecked after 5 minutes, other blocks after 15', () => {
+  const now = 1_800_000_000_000;
+  const blocked = failureClass => ({ status: 'blocked', failureClass, lastAttemptAt: now - 6 * 60_000 });
+  assert.equal(directAutoProbeDecision(blocked('no_verified_route'), now).run, true);
+  assert.equal(directAutoProbeDecision(blocked('no_affordable_route'), now).run, false);
+  assert.equal(directAutoProbeDecision({ ...blocked('no_verified_route'), lastAttemptAt: now - 4 * 60_000 }, now).run, false);
+});
+
+test('RPC rate limiting is classified as an RPC outage, not as a missing miner route', () => {
+  assert.equal(isRpcUnavailableText('RPC-CORE: getFinalizedHead(): BlockHash:: [429]: Too Many Requests'), true);
+  assert.equal(isRpcUnavailableText('API/INIT: Error: FATAL: Unable to initialize the API'), true);
+  assert.equal(isRpcUnavailableText('miner has no valid ready info proof for its pinned identity'), false);
+  const now = 1_800_000_000_000;
+  const state = { status: 'blocked', failureClass: 'rpc_unavailable', consecutiveRpcFailures: 1, lastAttemptAt: now - 60_000 };
+  assert.equal(directAutoProbeDecision(state, now).run, false);
+  assert.equal(directAutoProbeDecision(state, now + 5 * 60_000).run, true);
+});
 
 test('faucet nonce rules follow flop.network/llms.txt for each refusal reason', () => {
   const t = Date.parse('2026-12-05T06:00:00Z');
@@ -411,7 +487,7 @@ test('summarizes registered miners, paid activity, endpoint matches and model de
   const active = (address, lastJob) => ({
     address, isActive: true, blacklisted: false, availability: 'available',
     calibration: { phase: 'Active', leaseState: 'active' }, lastJob,
-    declaredGpuInventory: { gpus: ['1× RTX 4090'] }, workerBuild: { version: '0.1.575' },
+    declaredGpuInventory: { gpus: ['1Г— RTX 4090'] }, workerBuild: { version: '0.1.575' },
   });
   const miners = [
     active('miner-a', { kind: 'paid', at: nowMs - 60_000, blockNumber: 100 }),

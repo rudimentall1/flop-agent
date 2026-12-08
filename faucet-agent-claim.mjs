@@ -10,6 +10,8 @@ import {
   nextFaucetNonce,
   isFaucetHttpBackoffActive,
   shouldPreflightAgentRefill,
+  classifyFaucetClaimResult,
+  latestFaucetGrant,
 } from './direct-testnet-guard.mjs';
 
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
@@ -45,7 +47,8 @@ function readState() {
 }
 
 function loadSdk() {
-  const cliPackage = '/root/.local/share/flop-cli/0.10.8/node_modules/@flop-labs/cli/package.json';
+  const cliDir = process.env.FLOP_CLI_DIR ?? '/root/.local/share/flop-cli/0.10.8';
+  const cliPackage = path.join(cliDir, 'node_modules/@flop-labs/cli/package.json');
   const cliRequire = createRequire(cliPackage);
   const resolvedEntry = cliRequire.resolve('@flop-labs/sdk');
   let sdkRoot = path.dirname(resolvedEntry);
@@ -233,12 +236,40 @@ async function preflight() {
   };
 }
 
+const FAUCET_SENDER = process.env.FLOP_FAUCET_SENDER ?? '5CcDr5BcVWGqdyk7EK3S43PPd4E1yTFHPMGjtjqvRLttgXtw';
+
+// Record grants that reached the wallet without the worker seeing a success response
+// (queued payout, lost response). Read-only explorer request; nothing is sent to the faucet.
+async function reconcileGrantFromChain(existing) {
+  if (!existing) return existing;
+  try {
+    const response = await fetch(`${EXPLORER_API}/api/accounts/${encodeURIComponent(WALLET_ADDRESS)}/transactions?limit=40`, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) return existing;
+    const body = await response.json();
+    const grant = latestFaucetGrant(Array.isArray(body) ? body : (body.items ?? body.data ?? []), WALLET_ADDRESS, FAUCET_SENDER);
+    if (!grant || grant.timestamp <= Number(existing.confirmedAt ?? 0)) return existing;
+    const updated = {
+      ...existing,
+      status: 'confirmed',
+      confirmedAt: grant.timestamp,
+      confirmationSource: 'chain-reconciled',
+      chainGrantTx: grant.hash,
+      chainGrantWei: grant.valueRaw,
+    };
+    delete updated.pinnedNonce;
+    atomicStateWrite(updated);
+    console.log(JSON.stringify({ status: 'grant_reconciled_from_chain', confirmedAt: new Date(grant.timestamp).toISOString(), grantWei: grant.valueRaw, tx: grant.hash }));
+    return updated;
+  } catch { return existing; }
+}
+
 async function main() {
   const command = process.argv[2] ?? '--auto';
   if (!['--preflight', '--auto', '--reconcile'].includes(command)) {
     throw new Error('Usage: node faucet-agent-claim.mjs --preflight | --auto | --reconcile');
   }
-  const existing = readState();
+  let existing = readState();
+  if (command !== '--preflight') existing = await reconcileGrantFromChain(existing);
   const action = nextFaucetClaimAction(existing);
   // Report the authoritative HTTP Retry-After before the generic state-machine wait.
   // This is a server-imposed limit, not the 24-hour post-grant cooldown.
@@ -350,7 +381,7 @@ async function main() {
     writeHttpBackoff(Date.now() + retryAfterSeconds * 1000, retryAfterSeconds, FAUCET + (check.agent.claimPath ?? '/v1/testnet/agent-claims'));
   }
 
-  const status = result.success ? 'accepted' : result.outcome === 'unknown' ? 'unknown' : 'refused';
+  const status = classifyFaucetClaimResult(result);
   const finalState = {
     ...pending,
     signature: signatureHex,

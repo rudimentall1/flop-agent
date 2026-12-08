@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, clampAutopilotEscrowCap } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, clampAutopilotEscrowCap, isRpcUnavailableText, activeAvoidMiners } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -167,6 +167,9 @@ async function main() {
   fs.mkdirSync(REPORT_DIR, { recursive: true, mode: 0o700 });
   const now = Date.now();
   const previous = await autoReconcile(readState(), now);
+  // Miners that rejected an open recently are excluded from route search (read by direct-testnet.mjs).
+  const avoidNow = activeAvoidMiners(previous?.avoidMiners, now);
+  process.env.FLOP_AVOID_MINERS = Object.keys(avoidNow).join(',');
   const probeDecision = directAutoProbeDecision(previous, now);
   if (!probeDecision.run) {
     console.log(JSON.stringify({
@@ -270,14 +273,14 @@ async function main() {
   }
 
   if (free === null) {
-    const rpcUnavailable = failures.some(value => /RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds/i.test(value));
+    const rpcUnavailable = failures.some(value => isRpcUnavailableText(value));
     const previousFailureEvidence = [
       previous?.detail,
       ...(Array.isArray(previous?.modelFailures) ? previous.modelFailures : []),
     ].filter(Boolean).join('\n');
     const previousFailureClass = typeof previous?.failureClass === 'string'
       ? (previous.failureClass === 'rpc_unavailable' ? 'rpc_unavailable' : null)
-      : (/RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\//i.test(previousFailureEvidence)
+      : (isRpcUnavailableText(previousFailureEvidence)
           ? 'rpc_unavailable' : null);
     const consecutiveRpcFailures = rpcUnavailable
       ? (previousFailureClass === 'rpc_unavailable' ? Math.min(4, Math.max(1, Number(previous?.consecutiveRpcFailures ?? 1)) + 1) : 1)
@@ -448,10 +451,25 @@ async function main() {
   const knownPreSubmit = isDefinitelyPreSubmitFailure(output) ||
     /nothing was submitted|no channel was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers/i.test(output);
   const feeWindowMissed = knownPreSubmit && /FEE_WINDOW_MISSED/.test(output);
+  // A dispatch error (`STOP: computeChannel.<Error>`) means the open extrinsic was included but
+  // failed: the chain reverts it, so no channel exists and only the fee was spent. Confirm that with
+  // the explorer before treating it as safe; anything else stays a manual reconcile.
+  const dispatchRejected = !knownPreSubmit && !execution.timedOut && /STOP: computeChannel\.[A-Za-z]+/.test(output);
+  const noChannelCreated = dispatchRejected &&
+    canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0).ok;
+  const safeFailure = knownPreSubmit || noChannelCreated;
+  const capacityRace = safeFailure && /MinerCapacityFullyReserved|D-0542|no live capacity on chain/.test(output);
+  const avoidMiners = (capacityRace || noChannelCreated) && running.miner
+    ? { ...avoidNow, [running.miner]: Date.now() + 20 * 60_000 }
+    : avoidNow;
   const state = {
     ...running,
-    status: knownPreSubmit ? 'blocked' : 'manual_reconcile_required',
-    failureClass: feeWindowMissed ? 'fee_window_missed' : (knownPreSubmit ? 'pre_submit_blocked' : 'ambiguous_paid_operation'),
+    status: safeFailure ? 'blocked' : 'manual_reconcile_required',
+    failureClass: feeWindowMissed ? 'fee_window_missed'
+      : capacityRace ? 'capacity_race'
+      : noChannelCreated ? 'dispatch_rejected'
+      : (knownPreSubmit ? 'pre_submit_blocked' : 'ambiguous_paid_operation'),
+    avoidMiners,
     reason: execution.timedOut ? 'execution timeout; reconcile before any retry' : `direct-ask ended without a verified settlement (code ${execution.code})`,
     detail: output.slice(-5000),
     lastAttemptAt: Date.now(),

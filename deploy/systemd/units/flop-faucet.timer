@@ -1,0 +1,12 @@
+[Unit]
+Description=Continuously poll FLOP Agent refill eligibility every 5 minutes with bounded retries
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+Persistent=true
+Unit=flop-faucet.service
+
+[Install]
+WantedBy=timers.target

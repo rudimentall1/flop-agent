@@ -1,0 +1,16 @@
+[Unit]
+Description=FLOP Testnet read-only market and faucet monitor
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/flop-agent
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UMask=0077
+Nice=15
+ExecStartPre=-/usr/bin/node /opt/flop-agent/market-scan.mjs
+ExecStart=/usr/bin/flock -n /run/lock/flop-agent-monitor.lock /usr/bin/node /opt/flop-agent/monitor.mjs
+TimeoutStartSec=240
+MemoryMax=1G

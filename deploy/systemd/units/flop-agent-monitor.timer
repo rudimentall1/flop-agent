@@ -1,0 +1,12 @@
+[Unit]
+Description=Run FLOP Testnet monitor every 30 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+RandomizedDelaySec=45s
+Persistent=true
+Unit=flop-agent-monitor.service
+
+[Install]
+WantedBy=timers.target

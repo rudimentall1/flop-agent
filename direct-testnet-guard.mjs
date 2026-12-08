@@ -404,8 +404,29 @@ export function chooseAffordableCandidate(candidates, caps) {
 }
 
 const DIRECT_AUTO_BLOCKED_RETRY_MS = 15 * 60 * 1000;
+const DIRECT_AUTO_NO_ROUTE_RETRY_MS = 5 * 60 * 1000;
+const DIRECT_AUTO_CAPACITY_RACE_RETRY_MS = 60 * 1000;
+
+// Miners that just rejected an open (capacity race, dispatch error) are skipped for a while.
+export function activeAvoidMiners(avoid, now = Date.now()) {
+  const active = {};
+  for (const [miner, until] of Object.entries(avoid && typeof avoid === 'object' ? avoid : {})) {
+    if (Number(until) > now) active[miner] = Number(until);
+  }
+  return active;
+}
+
+export function parseAvoidMiners(text) {
+  return new Set(String(text ?? '').split(',').map(value => value.trim()).filter(Boolean));
+}
 const DIRECT_AUTO_RPC_RETRY_BASE_MS = 5 * 60 * 1000;
 const DIRECT_AUTO_RPC_RETRY_MAX_MS = 15 * 60 * 1000;
+
+// RPC-side failures, including Cloudflare rate limiting of the public RPC (HTTP 429), are
+// infrastructure problems and not "no miner has a route"; they get the short RPC retry window.
+export function isRpcUnavailableText(text) {
+  return /RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds|Too Many Requests|\[429\]|Unable to initialize the API/i.test(String(text ?? ''));
+}
 
 function isRpcUnavailableState(state) {
   // A current explicit classification always wins over stale detail from older attempts.
@@ -414,7 +435,40 @@ function isRpcUnavailableState(state) {
     state?.detail,
     ...(Array.isArray(state?.modelFailures) ? state.modelFailures : []),
   ].filter(value => typeof value === 'string').join('\n');
-  return /RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds/i.test(evidence);
+  return isRpcUnavailableText(evidence);
+}
+
+// The faucet queue can pay a grant after the worker saw only a refusal or a lost response, so the
+// worker learns the real last grant from finalized chain data (explorer account transactions):
+// a successful faucet batchAll that contains a transfer to the wallet.
+export function latestFaucetGrant(transactions, wallet, faucetSender) {
+  let best = null;
+  for (const tx of Array.isArray(transactions) ? transactions : []) {
+    if (tx?.success !== true || tx?.method !== 'batchAll' || tx?.sender !== faucetSender) continue;
+    const timestamp = Number(tx.timestamp);
+    if (!Number.isSafeInteger(timestamp) || timestamp <= 0) continue;
+    const calls = Array.isArray(tx.params?.[0]) ? tx.params[0] : [];
+    for (const call of calls) {
+      if (!['transferKeepAlive', 'transferAllowDeath', 'transfer'].includes(call?.method)) continue;
+      const dest = call.args?.dest?.Id ?? call.args?.dest;
+      if (dest !== wallet) continue;
+      let value;
+      try { value = BigInt(String(call.args?.value ?? '0').replaceAll(',', '')); } catch { continue; }
+      if (value <= 0n) continue;
+      if (!best || timestamp > best.timestamp) best = { timestamp, valueRaw: value.toString(), hash: String(tx.hash ?? '') };
+    }
+  }
+  return best;
+}
+
+// Per flop.network/llms.txt a timeout or lost response leaves the outcome UNKNOWN: keep the nonce
+// and signature and repeat the same request later. Only a definitive faucet answer is a refusal.
+export function classifyFaucetClaimResult(result) {
+  if (result?.success) return 'accepted';
+  if (result?.outcome === 'unknown') return 'unknown';
+  const noAnswer = result?.status === null || result?.status === undefined || result?.status === 0;
+  if (noAnswer && /fetch failed|timeout|timed out|aborted|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|network/i.test(String(result?.error ?? ''))) return 'unknown';
+  return 'refused';
 }
 
 export function directAutoProbeDecision(state, now = Date.now()) {
@@ -443,12 +497,16 @@ export function directAutoProbeDecision(state, now = Date.now()) {
     };
   }
 
-  const retryAt = lastAttemptAt + DIRECT_AUTO_BLOCKED_RETRY_MS;
+  // Miner slots free up within minutes and a probe is cheap, so a missing route is rechecked sooner.
+  const retryAfterMs = state.failureClass === 'capacity_race' ? DIRECT_AUTO_CAPACITY_RACE_RETRY_MS
+    : ['no_verified_route', 'dispatch_rejected'].includes(state.failureClass) ? DIRECT_AUTO_NO_ROUTE_RETRY_MS
+    : DIRECT_AUTO_BLOCKED_RETRY_MS;
+  const retryAt = lastAttemptAt + retryAfterMs;
   return {
     run: now >= retryAt,
     reason: now >= retryAt ? 'blocked_retry_window_elapsed' : 'blocked_backoff',
     failureClass: state.failureClass ?? null,
-    retryAfterMs: DIRECT_AUTO_BLOCKED_RETRY_MS,
+    retryAfterMs,
     retryAt,
   };
 }
@@ -457,7 +515,7 @@ export function evaluateDirectAutoRun({ freeBalance, escrow, openFee, maxOpenFee
   if (state && ['running', 'pending', 'manual_reconcile_required'].includes(state.status)) {
     return { run: false, reason: 'manual_reconciliation_required' };
   }
-  if (state?.status === 'blocked' && state.failureClass !== 'fee_window_missed' && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
+  if (state?.status === 'blocked' && !['fee_window_missed', 'capacity_race', 'dispatch_rejected'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
     return { run: false, reason: 'blocked_backoff' };
   }
   if (openFee > maxOpenFee) return { run: false, reason: 'opening_fee_cap' };

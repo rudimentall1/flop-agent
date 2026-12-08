@@ -1,0 +1,15 @@
+[Unit]
+Description=FLOP Testnet Agent faucet claim worker (D10)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/flop-agent
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UMask=0077
+Nice=10
+ExecStart=/usr/bin/flock -n /run/lock/flop-faucet.lock /usr/bin/node /opt/flop-agent/faucet-agent-claim.mjs --auto
+TimeoutStartSec=180
+MemoryMax=1G

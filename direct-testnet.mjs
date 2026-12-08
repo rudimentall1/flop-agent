@@ -19,6 +19,7 @@ import {
   isFeeMultiplierSafe,
   feeWindowDecision,
   budgetedOpenFee,
+  parseAvoidMiners,
 } from './direct-testnet-guard.mjs';
 
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
@@ -48,6 +49,13 @@ const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS 
 if (!Number.isInteger(FEE_WINDOW_WAIT_SECONDS) || FEE_WINDOW_WAIT_SECONDS < 0 || FEE_WINDOW_WAIT_SECONDS > 1800) {
   throw new Error('FLOP_FEE_WINDOW_WAIT_SECONDS must be an integer between 0 and 1800');
 }
+// Route search limits: every candidate is fully verified (identity, calibration, signed offer,
+// endpoint proof), so the search stays bounded to fit the caller's timeout.
+const ROUTE_MAX_CANDIDATES = Number(process.env.FLOP_ROUTE_MAX_CANDIDATES ?? '15');
+const ROUTE_BUDGET_MS = Number(process.env.FLOP_ROUTE_BUDGET_SECONDS ?? '80') * 1000;
+if (!Number.isInteger(ROUTE_MAX_CANDIDATES) || ROUTE_MAX_CANDIDATES < 1 || !Number.isFinite(ROUTE_BUDGET_MS) || ROUTE_BUDGET_MS < 10_000) {
+  throw new Error('FLOP_ROUTE_MAX_CANDIDATES must be a positive integer and FLOP_ROUTE_BUDGET_SECONDS at least 10');
+}
 // Stop watching this many blocks before the signed offer expires.
 const OFFER_EXPIRY_SAFETY_BLOCKS = 90n;
 
@@ -67,7 +75,8 @@ function requirePrivateFile(filename) {
 }
 
 function loadSdk() {
-  const cliPackage = '/root/.local/share/flop-cli/0.10.8/node_modules/@flop-labs/cli/package.json';
+  const cliDir = process.env.FLOP_CLI_DIR ?? '/root/.local/share/flop-cli/0.10.8';
+  const cliPackage = path.join(cliDir, 'node_modules/@flop-labs/cli/package.json');
   const cliRequire = createRequire(cliPackage);
   const resolvedEntry = cliRequire.resolve('@flop-labs/sdk');
   let sdkRoot = path.dirname(resolvedEntry);
@@ -274,7 +283,28 @@ export async function waitForFeeWindow(state, maxOpenFee) {
   });
 }
 
-async function connectAndPreflight(model, sdk, { allowInsufficientBalance = false, escrowCap = MAX_ESCROW, rpcEndpoint = WRITE_RPC, feeBudget } = {}) {
+// The public RPC sits behind Cloudflare and intermittently answers 429 / closes the socket (1006).
+// Connecting has no side effects, so retry with backoff; read-only preflight may also alternate
+// between https and wss. Paid operations keep the documented WebSocket transport only.
+async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
+  const endpoints = [rpcEndpoint];
+  if (readOnly) {
+    endpoints.push(rpcEndpoint.startsWith('wss://') ? rpcEndpoint.replace(/^wss:\/\//, 'https://') : rpcEndpoint.replace(/^https:\/\//, 'wss://'));
+  }
+  let lastError;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      return await connectFlopApi(endpoints[attempt % endpoints.length], undefined, { expectedGenesisHash: GENESIS });
+    } catch (error) {
+      lastError = error;
+      if (/genesis/i.test(String(error?.message ?? ''))) throw error;
+      await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1) + Math.floor(Math.random() * 1000)));
+    }
+  }
+  throw lastError;
+}
+
+async function connectAndPreflight(model, sdk, { allowInsufficientBalance = false, escrowCap = MAX_ESCROW, rpcEndpoint = WRITE_RPC, feeBudget, readOnly = false } = {}) {
   const pair = await loadWallet(sdk);
   const { connectFlopApi } = await import(sdk.sdkUrl);
   const { createDirectSessionRuntime } = await import(sdk.directRuntimeUrl);
@@ -282,9 +312,13 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
   const { SessionKey } = await import(new URL('./compute-channel/crypto.js', sdk.sdkUrl).href);
   const { signOfferAcceptance } = await import(new URL('./compute-channel/offers.js', sdk.sdkUrl).href);
   const { offerOpenCall } = await import(new URL('./compute-channel/chain.js', sdk.sdkUrl).href);
+  // Runtime 1014049 reserves miner capacity per channel; an open fails (fee spent) when it is full.
+  // Older SDKs lack the module: the check is then skipped and behaviour stays as before.
+  let readMinerCapacity = null;
+  try { ({ readMinerCapacity } = await import(new URL('./compute-channel/capacity-reservation.js', sdk.sdkUrl).href)); } catch { /* older SDK */ }
   const { decodeAddress, randomAsU8a } = await import(sdk.polkadot.utilCryptoUrl);
   const { u8aToHex } = await import(sdk.polkadot.utilUrl);
-  const api = await connectFlopApi(rpcEndpoint, undefined, { expectedGenesisHash: GENESIS });
+  const api = await connectWithRetry(connectFlopApi, rpcEndpoint, readOnly);
   try {
     const genesisHash = api.genesisHash.toHex();
     if (genesisHash.toLowerCase() !== GENESIS.toLowerCase()) throw new Error('FLOP Testnet genesis mismatch');
@@ -391,7 +425,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       throw new Error(`No fresh ${model} offers have a matching ready endpoint. ${discoveryStatus}`);
     }
 
-    const candidates = selectRoutableOffers(candidateRows, model, escrowCap, MAX_DURATION_SECONDS, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE);
+    const avoidMiners = parseAvoidMiners(process.env.FLOP_AVOID_MINERS);
+    const candidates = selectRoutableOffers(candidateRows, model, escrowCap, MAX_DURATION_SECONDS, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE)
+      .filter(candidate => !avoidMiners.has(candidate.offer.miner));
     if (candidates.length === 0) {
       throw new Error(`No verified ${model} offers fit escrow ${formatFlopAmount(escrowCap)} FLOP after endpoint-recommended escrow and reliability filters. ${discoveryStatus}`);
     }
@@ -400,13 +436,28 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     let identityCache = null;
     const failures = [];
     const seenCandidates = new Set();
+    const capacityBlocked = new Set();
+    const searchStartedAt = Date.now();
     for (const candidate of candidates) {
       const miner = candidate.offer.miner;
       const endpoint = candidate.endpoint;
       const candidateKey = miner.toLowerCase() + ':' + String(candidate.offer.nonce);
-      if (seenCandidates.has(candidateKey)) continue;
+      if (seenCandidates.has(candidateKey) || capacityBlocked.has(miner)) continue;
+      if (seenCandidates.size >= ROUTE_MAX_CANDIDATES || Date.now() - searchStartedAt > ROUTE_BUDGET_MS) {
+        failures.push(`route search limit reached after ${seenCandidates.size} candidates of ${candidates.length}`);
+        break;
+      }
       seenCandidates.add(candidateKey);
       try {
+        // Runtime 1014049 reserves miner capacity per channel; a full miner rejects the open (fee spent).
+        if (readMinerCapacity) {
+          const capacity = await readMinerCapacity(api, miner).catch(() => null);
+          if (capacity && capacity.fits === false) {
+            capacityBlocked.add(miner);
+            failures.push(`${miner}: no live capacity on chain (${capacity.reason})`);
+            continue;
+          }
+        }
         const verificationIndexerUrl = offerVerificationIndexer(candidate.indexerUrl, OFFICIAL_OFFER_INDEXER);
         const runtimeOptions = {
           api, signer: pair, miner, model, maxFlop: escrowCap,
@@ -427,6 +478,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         const calibrated = await runtime.minerCalibrated();
         if (!calibrated) {
+          capacityBlocked.add(miner);
           failures.push(`${miner}: miner not calibrated`);
           continue;
         }
@@ -458,12 +510,15 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         const proofMatches = u8aToHex(proven.modelIdentity.modelHash) === u8aToHex(identity.modelHash) &&
           u8aToHex(proven.enclaveKey) === u8aToHex(enclaveKey);
         if (!proofMatches || !proven.isReady) {
+          capacityBlocked.add(miner);
           failures.push(`${miner}: endpoint proof not ready or identity mismatch`);
           continue;
         }
         selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, proven, miner, endpoint, candidate, indexerUrl: verificationIndexerUrl };
         break;
       } catch (error) {
+        // A miner whose endpoint/identity check throws will fail for every one of its nonces: skip them all.
+        capacityBlocked.add(miner);
         failures.push(`${miner}: ${error.message}`);
       }
     }
@@ -501,7 +556,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     }
 
     return {
-      api, pair, runtime, identity, eligibleOffers, finalizedBlock, openFeeEstimate, feeMultiplierRaw, feeMultiplierSafe, voucherBalance,
+      api, pair, runtime, identity, eligibleOffers, finalizedBlock, openFeeEstimate, feeMultiplierRaw, feeMultiplierSafe, voucherBalance, readMinerCapacity,
       miner, endpoint, indexerUrl,
       report: {
         network: 'FLOP Testnet',
@@ -577,6 +632,9 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
   const preflightArgs = mode === 'preflight' ? parsePreflightArgs(rest) : null;
   const model = ask?.model ?? preflightArgs?.model ?? DEFAULT_MODEL;
   const sdk = loadSdk();
+  // Used after settlement to write the evidence report; it was previously only imported inside
+  // connectAndPreflight, so every successful paid session crashed here ("u8aToHex is not defined").
+  const { u8aToHex } = await import(sdk.polkadot.utilUrl);
   const rpcEndpoint = mode === 'preflight' ? READ_RPC : WRITE_RPC;
   let state;
   try {
@@ -585,6 +643,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
       escrowCap: ask?.escrow ?? preflightArgs?.escrowCap ?? MAX_ESCROW,
       rpcEndpoint,
       feeBudget: ask && FEE_WINDOW_WAIT_SECONDS > 0 ? ask.maxOpenFee : undefined,
+      readOnly: mode === 'preflight',
     });
   } catch (error) {
     if (mode === 'ask') {
@@ -635,6 +694,9 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
       via: 'offer',
       endpoint: state.endpoint,
       indexerUrl: state.indexerUrl,
+      // SDK >= 0.16 refuses to open above 50x by default; keep our own configured cap authoritative
+      // (older SDKs ignore the option). Same 1e18 scale as the on-chain fee multiplier.
+      maxFeeMultiplierRaw: MAX_FEE_MULTIPLIER,
       beforeOpen: async (method, callArgs) => {
         if (!['openChannelWithOffer', 'openChannelWithProfiledOffer'].includes(method)) {
           throw new Error('Refusing any non-offer or force-open path');
@@ -648,6 +710,13 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         if (!offerNonce) throw new Error('SDK open call did not expose a miner offer nonce');
         const nonceState = await state.api.query.computeChannel.usedOfferNonces(state.miner, offerNonce);
         if (nonceState.isSome) throw new Error(`Offer nonce ${offerNonce} was already used; no transaction submitted`);
+        // Last look right before submission: slots are taken by other agents between preflight and open.
+        if (state.readMinerCapacity) {
+          const capacity = await state.readMinerCapacity(state.api, state.miner).catch(() => null);
+          if (capacity && capacity.fits === false) {
+            throw new Error(`PRE_SUBMIT: miner ${state.miner} has no live capacity on chain (${capacity.reason}); nothing was submitted`);
+          }
+        }
         const tx = state.api.tx.computeChannel[method](...callArgs);
         const fee = BigInt((await tx.paymentInfo(state.pair)).partialFee.toString());
         console.log(jsonSafe({

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run bounded FLOP Agent autopilot every 5 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=5min
+RandomizedDelaySec=1min
+Persistent=true
+Unit=flop-agent-autopilot.service
+
+[Install]
+WantedBy=timers.target

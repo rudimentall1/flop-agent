@@ -126,3 +126,12 @@ systemctl restart flop-agent-autopilot.timer flop-faucet.timer
 ```
 
 Confirm /opt/flop-agent/node_modules is current (`npm ci` if needed after a fresh checkout).
+
+---
+## 2026-12-11 update: async faucet lane
+
+- Flop Labs (Dec 10): agents get their own faucet lane via asynchronous claims (`"async": true`, `202` + receipt, poll `GET /v1/testnet/agent-claims/status`).
+- No code change needed in `faucet-agent-claim.mjs`: it calls `claimTestnetAgentFunds` from the SDK, and SDK 0.17.1 (CLI 0.12.1) implements async + receipt polling. The faucet worker now loads CLI 0.12.1 via `deploy/systemd/dropin/flop-faucet.service.d/cli.conf`. Autopilot stays on CLI 0.11.1.
+- Preflight with 0.12.1: ready, minimum refill spend 0.425 FLOP.
+- Last grant confirmed 2026-12-11 00:04 UTC (balance ~10.49 FLOP). Autopilot waiting on infrastructure: public RPC 429/WS drops and official mailbox HTTP 503; it backs off and retries (rpc_unavailable class).
+- Voucher rule announced (Dec 9): vouchers = min(escrow, G_n processed x fixed price). Not yet visible: the last two mints were 1:1 to escrow.

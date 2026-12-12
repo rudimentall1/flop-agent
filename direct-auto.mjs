@@ -449,7 +449,7 @@ async function main() {
 
   const output = `${execution.stdout}\n${execution.stderr}`;
   const knownPreSubmit = isDefinitelyPreSubmitFailure(output) ||
-    /nothing was submitted|no channel was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers/i.test(output);
+    /nothing was submitted|no channel was submitted|no channel-opening transaction was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers/i.test(output);
   const feeWindowMissed = knownPreSubmit && /FEE_WINDOW_MISSED/.test(output);
   // A dispatch error (`STOP: computeChannel.<Error>`) means the open extrinsic was included but
   // failed: the chain reverts it, so no channel exists and only the fee was spent. Confirm that with

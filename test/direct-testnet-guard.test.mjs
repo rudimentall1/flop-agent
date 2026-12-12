@@ -773,6 +773,9 @@ test('only treats an explicit pre-submit marker as a safe retry after a CLI fail
   assert.equal(isDefinitelyPreSubmitFailure('PRE_SUBMIT: RPC unreachable before wallet preflight; no transaction submitted'), true);
   assert.equal(isDefinitelyPreSubmitFailure('\nSTOP: PRE_SUBMIT: Testnet preflight failed; no channel-opening transaction was submitted.'), true);
   assert.equal(isDefinitelyPreSubmitFailure('STOP: computeChannel.MinerCapacityFullyReserved'), false);
+  // Real output captured from production on 2026-12-12 (mailbox HTTP 503).
+  assert.equal(isDefinitelyPreSubmitFailure('\nSTOP: PRE_SUBMIT: Testnet preflight failed on wss://testnet.flop.network; no channel-opening transaction was submitted. No verified qwen/qwen3-8b offers fit escrow 9.29 FLOP after endpoint-recommended escrow and reliability filters. primary mailbox: https://mailbox.testnet.flop.network returned HTTP 503'), true);
+  assert.equal(isDefinitelyPreSubmitFailure('STOP: PRE_SUBMIT: miner 5D2N has no live capacity on chain (fully_reserved); nothing was submitted'), true);
   assert.equal(isDefinitelyPreSubmitFailure('RPC unreachable while waiting for settlement'), false);
   assert.equal(isDefinitelyPreSubmitFailure('channel open outcome unknown'), false);
 });

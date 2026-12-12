@@ -1,0 +1,10 @@
+[Unit]
+Description=FLOP autopilot watchdog (releases states frozen by pre-submit failures)
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/flop-agent
+UMask=0077
+ExecStart=/usr/bin/flock -n /run/lock/flop-agent-autopilot.lock /usr/bin/node /opt/flop-agent/watchdog.mjs
+TimeoutStartSec=30

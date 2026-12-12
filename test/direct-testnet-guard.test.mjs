@@ -771,6 +771,8 @@ test('counts actual miner-paid compute, not the full escrow, against the daily s
 test('only treats an explicit pre-submit marker as a safe retry after a CLI failure', async () => {
   const { isDefinitelyPreSubmitFailure } = await import('../direct-testnet-guard.mjs');
   assert.equal(isDefinitelyPreSubmitFailure('PRE_SUBMIT: RPC unreachable before wallet preflight; no transaction submitted'), true);
+  assert.equal(isDefinitelyPreSubmitFailure('\nSTOP: PRE_SUBMIT: Testnet preflight failed; no channel-opening transaction was submitted.'), true);
+  assert.equal(isDefinitelyPreSubmitFailure('STOP: computeChannel.MinerCapacityFullyReserved'), false);
   assert.equal(isDefinitelyPreSubmitFailure('RPC unreachable while waiting for settlement'), false);
   assert.equal(isDefinitelyPreSubmitFailure('channel open outcome unknown'), false);
 });

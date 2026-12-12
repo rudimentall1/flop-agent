@@ -388,7 +388,9 @@ export function isFeeMultiplierSafe(rawMultiplier, cap) {
 }
 
 export function isDefinitelyPreSubmitFailure(output) {
-  return typeof output === 'string' && /(?:^|\n)PRE_SUBMIT:/m.test(output);
+  // The CLI prints failures as `STOP: PRE_SUBMIT: ...`, so allow that prefix; otherwise a harmless
+  // preflight failure was treated as an ambiguous paid operation and froze the autopilot for 45 min.
+  return typeof output === 'string' && /(?:^|\n)(?:STOP: )?PRE_SUBMIT:/m.test(output);
 }
 
 export function chooseAffordableCandidate(candidates, caps) {

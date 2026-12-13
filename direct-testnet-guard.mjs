@@ -396,6 +396,25 @@ export function bucketMinExpiry(minExpiry, bucket = 25n) {
   return (value / size) * size;
 }
 
+// The public RPC is load-balanced over nodes that can sit hundreds of blocks behind (2026-12-13: a fresh grant
+// was invisible to the agent for a long time). A node is stale when it trails the network head by > maxLag.
+export function isNodeStale(nodeHead, referenceHead, maxLag = 40) {
+  if (referenceHead === null || referenceHead === undefined) return false;
+  const node = Number(nodeHead);
+  const reference = Number(referenceHead);
+  if (!Number.isSafeInteger(node) || !Number.isSafeInteger(reference) || reference <= 0) return false;
+  return reference - node > Number(maxLag);
+}
+
+// Self-contained freshness check: the on-chain timestamp of a block against the local clock. A backend stuck
+// ~1000 blocks behind (seen 2026-12-13) has a timestamp ~20 minutes old, no external reference needed.
+export function isBlockTimestampStale(blockTimestampMs, nowMs, maxAgeMs) {
+  const block = Number(blockTimestampMs);
+  const now = Number(nowMs);
+  if (!Number.isFinite(block) || block <= 0 || !Number.isFinite(now)) return false;
+  return now - block > Number(maxAgeMs);
+}
+
 export function isDefinitelyPreSubmitFailure(output) {
   // The CLI prints failures as `STOP: PRE_SUBMIT: ...`, so allow that prefix; otherwise a harmless
   // preflight failure was treated as an ambiguous paid operation and froze the autopilot for 45 min.
@@ -436,7 +455,7 @@ const DIRECT_AUTO_RPC_RETRY_MAX_MS = 15 * 60 * 1000;
 // RPC-side failures, including Cloudflare rate limiting of the public RPC (HTTP 429), are
 // infrastructure problems and not "no miner has a route"; they get the short RPC retry window.
 export function isRpcUnavailableText(text) {
-  return /RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds|Too Many Requests|\[429\]|Unable to initialize the API/i.test(String(text ?? ''));
+  return /RPC unreachable|RPC node is stale|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds|Too Many Requests|\[429\]|Unable to initialize the API/i.test(String(text ?? ''));
 }
 
 function isRpcUnavailableState(state) {
@@ -509,7 +528,8 @@ export function directAutoProbeDecision(state, now = Date.now()) {
   }
 
   // Miner slots free up within minutes and a probe is cheap, so a missing route is rechecked sooner.
-  const retryAfterMs = state.failureClass === 'capacity_race' ? DIRECT_AUTO_CAPACITY_RACE_RETRY_MS
+  // budget_exhausted is only "waiting for funds" (e.g. a faucet grant): probe again within a minute, not 15.
+  const retryAfterMs = ['capacity_race', 'budget_exhausted', 'rpc_rejected'].includes(state.failureClass) ? DIRECT_AUTO_CAPACITY_RACE_RETRY_MS
     : ['no_verified_route', 'dispatch_rejected'].includes(state.failureClass) ? DIRECT_AUTO_NO_ROUTE_RETRY_MS
     : DIRECT_AUTO_BLOCKED_RETRY_MS;
   const retryAt = lastAttemptAt + retryAfterMs;
@@ -526,7 +546,7 @@ export function evaluateDirectAutoRun({ freeBalance, escrow, openFee, maxOpenFee
   if (state && ['running', 'pending', 'manual_reconcile_required'].includes(state.status)) {
     return { run: false, reason: 'manual_reconciliation_required' };
   }
-  if (state?.status === 'blocked' && !['fee_window_missed', 'capacity_race', 'dispatch_rejected'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
+  if (state?.status === 'blocked' && !['fee_window_missed', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
     return { run: false, reason: 'blocked_backoff' };
   }
   if (openFee > maxOpenFee) return { run: false, reason: 'opening_fee_cap' };

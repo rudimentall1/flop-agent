@@ -814,3 +814,34 @@ test('buckets the mailbox minExpiry downwards so requests share the CDN cache an
   assert.throws(() => bucketMinExpiry(-1n));
   assert.throws(() => bucketMinExpiry(10n, 0n));
 });
+
+test('detects an RPC node that trails the network head and treats it as an RPC problem', async () => {
+  const { isNodeStale, isRpcUnavailableText } = await import('../direct-testnet-guard.mjs');
+  assert.equal(isNodeStale(1341967, 1342743), true);   // real sample 2026-12-13: ~776 behind
+  assert.equal(isNodeStale(1342704, 1342743), false);  // 39 behind is within the default window
+  assert.equal(isNodeStale(1342700, 1342743, 40), true);
+  assert.equal(isNodeStale(1342743, 1342743), false);
+  assert.equal(isNodeStale(1342800, 1342743), false);  // node ahead of a lagging explorer is fine
+  assert.equal(isNodeStale(1000, null), false);        // no reference -> never block
+  assert.equal(isNodeStale('x', 1342743), false);
+  assert.equal(isRpcUnavailableText('RPC node is stale: head 1 is 900 blocks behind the network head 901'), true);
+});
+
+test('budget_exhausted is retried after a minute, not after the generic 15 minute window', async () => {
+  const { directAutoProbeDecision, evaluateDirectAutoRun } = await import('../direct-testnet-guard.mjs');
+  const base = { status: 'blocked', failureClass: 'budget_exhausted', lastAttemptAt: 1_000_000 };
+  assert.equal(directAutoProbeDecision(base, 1_000_000 + 30_000).run, false);
+  assert.equal(directAutoProbeDecision(base, 1_000_000 + 61_000).run, true);
+  assert.equal(directAutoProbeDecision({ ...base, failureClass: 'something_else' }, 1_000_000 + 61_000).run, false);
+});
+
+test('flags a block as stale by its on-chain timestamp without any external reference', async () => {
+  const { isBlockTimestampStale, directAutoProbeDecision } = await import('../direct-testnet-guard.mjs');
+  const now = 1_797_140_000_000;
+  assert.equal(isBlockTimestampStale(now - 1_200_000, now, 90_000), true);   // backend stuck ~20 min behind
+  assert.equal(isBlockTimestampStale(now - 5_000, now, 90_000), false);
+  assert.equal(isBlockTimestampStale(0, now, 90_000), false);                // unreadable -> do not block
+  assert.equal(isBlockTimestampStale('x', now, 90_000), false);
+  const rejected = { status: 'blocked', failureClass: 'rpc_rejected', lastAttemptAt: 1_000_000 };
+  assert.equal(directAutoProbeDecision(rejected, 1_000_000 + 61_000).run, true);
+});

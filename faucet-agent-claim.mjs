@@ -356,6 +356,8 @@ async function main() {
   const result = await claimTestnetAgentFunds(WALLET_ADDRESS, {
     nonce,
     timeout: 30000,
+    // llms.txt: queue "busy" -> wait Retry-After and resend the SAME signed request (SDK >= 0.17 does this once).
+    retryBusy: true,
     ...(process.env.FLOP_CHAT_STARTER_TOKEN ? { chatStarterToken: process.env.FLOP_CHAT_STARTER_TOKEN } : {}),
     sign: async message => {
       if (action === 'reconcile') {
@@ -394,6 +396,7 @@ async function main() {
       httpStatus: result.status ?? null,
       reason: result.reason ?? null,
       retryAfterSeconds: result.retryAfterSeconds ?? null,
+      queue: result.queue ?? null,
       nextEligibleAt: result.nextEligibleAt ?? null,
       nextFreeAt: result.nextFreeAt ?? null,
       transferStatus: result.transferStatus ?? null,

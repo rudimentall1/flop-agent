@@ -145,3 +145,16 @@ Confirm /opt/flop-agent/node_modules is current (`npm ci` if needed after a fres
 - Root cause 3 (ours, 12-12): `STOP: PRE_SUBMIT:` output froze the state; fixed and covered by the watchdog.
 - Result after the fix on the server: routes found for 14B and 8B, session settled, +9.9488 vouchers (open fee 0.039 FLOP). Faucet answered `faucet_busy` (capacity full, nothing paid); the worker retries by the llms.txt rules.
 - Tests: 70/70 (`node --test test/` only; plain `node --test` on the server also picks up copies under backups/ and shows false failures).
+
+---
+## 2026-12-13 (later): stale RPC backends
+
+Found with 4 consecutive connections to `wss://testnet.flop.network`: one landed on a backend stuck ~1000 blocks behind (finalized 1341899, balance 0.499 instead of 19.499, tx submit rejected with `1010: Invalid Transaction: Transaction has a bad signature`). The load-balanced public RPC is per-connection; the explorer used as a reference is itself flaky (`Era-T reader unavailable`).
+
+Changes (tests 73/73, deployed to the server with backups `backups/pre-timestamp-*`, `pre-stale-*`, `pre-pinned.*`, `pre-freshstatus.*`, `pre-budget.*`):
+- `connectWithRetry`: reject and reconnect when the best block's on-chain timestamp is older than 90 s (self-contained, no external reference), plus the explorer-head comparison when available; up to 8 attempts.
+- `readConsistentFinalizedState`: balances/vouchers are read at one finalized hash; a finalized block older than 300 s or trailing the network is retried.
+- `direct-auto`: `runFreshStatus` re-runs the read-only status if its finalized block trails the network.
+- `rpc_rejected` class: `1010: Invalid Transaction` at submit means the node refused the extrinsic at pool validation (nothing included, no fee). Handled as a safe failure and retried after 60 s instead of freezing the state as `manual_reconcile_required`. Verified on chain first (nonce unchanged, balance intact, no channel).
+- `budget_exhausted` retries after 60 s (was 15 min) so a faucet grant is used immediately.
+- Faucet worker: `retryBusy: true` (SDK 0.17.1 repeats the same signed request once on `queue: busy`), CLI 0.12.1 via drop-in, timer every 2 min. Result: faucet granted 19 FLOP (grant grows with spend).

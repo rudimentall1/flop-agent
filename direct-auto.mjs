@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, clampAutopilotEscrowCap, isRpcUnavailableText, activeAvoidMiners } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, clampAutopilotEscrowCap, isRpcUnavailableText, activeAvoidMiners, isNodeStale } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -163,6 +163,36 @@ async function faucetKeepaliveNeeded(now) {
   return settledAfter ? { needed: false, reason: 'settled_after_grant_explorer' } : { needed: true, reason: 'no_settled_spend_since_grant', grantAt };
 }
 
+const MAX_FINALIZED_LAG_BLOCKS = Number(process.env.FLOP_MAX_FINALIZED_LAG_BLOCKS ?? '150');
+
+async function networkHeadReference() {
+  try {
+    const response = await fetch('https://testnet.flopscan.io/api/stats', { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return null;
+    const head = Number((await response.json())?.latestBlockNumber);
+    return Number.isSafeInteger(head) && head > 0 ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+// The public RPC is load-balanced over nodes that can trail by hundreds of blocks; a stale read showed
+// 0.5 FLOP right after a 19 FLOP grant and the autopilot concluded "no budget". Re-run the read-only
+// status when its finalized block trails the network head. No transaction is involved.
+async function runFreshStatus(model) {
+  let run;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    run = await runNode(['agent.mjs', 'direct-status', model], 120_000);
+    if (run.code !== 0) return run;
+    let parsed;
+    try { parsed = latestPreflight(run.stdout); } catch { return run; }
+    const reference = await networkHeadReference();
+    if (reference === null || !isNodeStale(Number(parsed.finalized_block), reference, MAX_FINALIZED_LAG_BLOCKS)) return run;
+    await new Promise(resolve => setTimeout(resolve, 4000));
+  }
+  return run;
+}
+
 async function main() {
   fs.mkdirSync(REPORT_DIR, { recursive: true, mode: 0o700 });
   const now = Date.now();
@@ -204,7 +234,7 @@ async function main() {
   let observedFeeMultiplier = null;
 
   for (const model of MODELS) {
-    let preflightRun = await runNode(['agent.mjs', 'direct-status', model], 120_000);
+    let preflightRun = await runFreshStatus(model);
     if (preflightRun.code !== 0) {
       failures.push(model + ': ' + (preflightRun.stderr || preflightRun.stdout).slice(-1200));
       continue;
@@ -448,7 +478,10 @@ async function main() {
   }
 
   const output = `${execution.stdout}\n${execution.stderr}`;
-  const knownPreSubmit = isDefinitelyPreSubmitFailure(output) ||
+  // `1010: Invalid Transaction` from submitAndWatchExtrinsic: the node refused the extrinsic at pool validation
+  // (e.g. a lagging RPC backend), so nothing was included and no fee was charged.
+  const rpcRejected = /submitAndWatchExtrinsic[^\n]*1010: Invalid Transaction/.test(output);
+  const knownPreSubmit = rpcRejected || isDefinitelyPreSubmitFailure(output) ||
     /nothing was submitted|no channel was submitted|no channel-opening transaction was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers/i.test(output);
   const feeWindowMissed = knownPreSubmit && /FEE_WINDOW_MISSED/.test(output);
   // A dispatch error (`STOP: computeChannel.<Error>`) means the open extrinsic was included but
@@ -468,6 +501,7 @@ async function main() {
     failureClass: feeWindowMissed ? 'fee_window_missed'
       : capacityRace ? 'capacity_race'
       : noChannelCreated ? 'dispatch_rejected'
+      : rpcRejected ? 'rpc_rejected'
       : (knownPreSubmit ? 'pre_submit_blocked' : 'ambiguous_paid_operation'),
     avoidMiners,
     reason: execution.timedOut ? 'execution timeout; reconcile before any retry' : `direct-ask ended without a verified settlement (code ${execution.code})`,

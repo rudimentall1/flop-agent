@@ -21,6 +21,8 @@ import {
   budgetedOpenFee,
   parseAvoidMiners,
   bucketMinExpiry,
+  isNodeStale,
+  isBlockTimestampStale,
 } from './direct-testnet-guard.mjs';
 
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
@@ -309,19 +311,98 @@ export async function waitForFeeWindow(state, maxOpenFee) {
 // The public RPC sits behind Cloudflare and intermittently answers 429 / closes the socket (1006).
 // Connecting has no side effects, so retry with backoff; read-only preflight may also alternate
 // between https and wss. Paid operations keep the documented WebSocket transport only.
+const MAX_NODE_LAG_BLOCKS = Number(process.env.FLOP_MAX_NODE_LAG_BLOCKS ?? '40');
+const MAX_FINALIZED_LAG_BLOCKS = Number(process.env.FLOP_MAX_FINALIZED_LAG_BLOCKS ?? '150');
+const MAX_HEAD_AGE_MS = Number(process.env.FLOP_MAX_HEAD_AGE_SECONDS ?? '90') * 1000;
+const MAX_FINALIZED_AGE_MS = Number(process.env.FLOP_MAX_FINALIZED_AGE_SECONDS ?? '300') * 1000;
+// Age of a block (by its on-chain timestamp) relative to the local clock; null when it cannot be read.
+async function blockAgeMs(api, hash) {
+  try {
+    const at = await api.at(hash);
+    const timestamp = Number((await at.query.timestamp.now()).toString());
+    return Number.isFinite(timestamp) && timestamp > 0 ? Date.now() - timestamp : null;
+  } catch {
+    return null;
+  }
+}
+async function networkHeadReference() {
+  try {
+    const response = await fetch('https://testnet.flopscan.io/api/stats', { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return null;
+    const stats = await response.json();
+    const head = Number(stats?.latestBlockNumber);
+    return Number.isSafeInteger(head) && head > 0 ? head : null;
+  } catch {
+    return null; // no reference -> do not block on the freshness check
+  }
+}
+
 async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
   const endpoints = [rpcEndpoint];
   if (readOnly) {
     endpoints.push(rpcEndpoint.startsWith('wss://') ? rpcEndpoint.replace(/^wss:\/\//, 'https://') : rpcEndpoint.replace(/^https:\/\//, 'wss://'));
   }
   let lastError;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
-      return await connectFlopApi(endpoints[attempt % endpoints.length], undefined, { expectedGenesisHash: GENESIS });
+      const api = await connectFlopApi(endpoints[attempt % endpoints.length], undefined, { expectedGenesisHash: GENESIS });
+      // The load-balanced public RPC can route to a node hundreds of blocks behind: balances and offers would
+      // be stale. Reconnecting usually lands on another node. Connecting has no side effects.
+      const bestHeader = await api.rpc.chain.getHeader();
+      const headAge = await blockAgeMs(api, bestHeader.hash);
+      if (headAge !== null && isBlockTimestampStale(Date.now() - headAge, Date.now(), MAX_HEAD_AGE_MS)) {
+        await api.disconnect().catch(() => {});
+        lastError = new Error(`RPC node is stale: best block ${bestHeader.number.toString()} is ${Math.round(headAge / 1000)}s old`);
+        await new Promise(resolve => setTimeout(resolve, 800 + Math.floor(Math.random() * 700)));
+        continue;
+      }
+      const reference = await networkHeadReference();
+      if (reference !== null) {
+        const head = Number(bestHeader.number.toString());
+        const finalizedNumber = Number((await api.rpc.chain.getHeader(await api.rpc.chain.getFinalizedHead())).number.toString());
+        // Balances/offers are read at the finalized state, so a node whose finalized head trails is just as stale.
+        if (isNodeStale(head, reference, MAX_NODE_LAG_BLOCKS) || isNodeStale(finalizedNumber, reference, MAX_FINALIZED_LAG_BLOCKS)) {
+          await api.disconnect().catch(() => {});
+          lastError = new Error(`RPC node is stale: head ${head} / finalized ${finalizedNumber} are behind the network head ${reference}`);
+          await new Promise(resolve => setTimeout(resolve, 800 + Math.floor(Math.random() * 700)));
+          continue;
+        }
+      }
+      return api;
     } catch (error) {
       lastError = error;
       if (/genesis/i.test(String(error?.message ?? ''))) throw error;
       await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1) + Math.floor(Math.random() * 1000)));
+    }
+  }
+  throw lastError;
+}
+
+// The load-balanced public RPC may answer different requests from nodes on different heights, so a plain
+// `query.system.account` can return a balance from before a fresh faucet grant. Pin the reads to one
+// finalized hash: a lagging backend does not have that block and errors, which triggers a retry.
+async function readConsistentFinalizedState(api, address) {
+  let lastError;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      const reference = await networkHeadReference();
+      const finalizedHash = await api.rpc.chain.getFinalizedHead();
+      const header = await api.rpc.chain.getHeader(finalizedHash);
+      const number = Number(header.number.toString());
+      const finalizedAge = await blockAgeMs(api, finalizedHash);
+      if (finalizedAge !== null && finalizedAge > MAX_FINALIZED_AGE_MS) {
+        throw new Error(`RPC node is stale: finalized block ${number} is ${Math.round(finalizedAge / 1000)}s old`);
+      }
+      if (reference !== null && isNodeStale(number, reference, MAX_FINALIZED_LAG_BLOCKS)) {
+        throw new Error(`RPC node is stale: finalized ${number} trails the network head ${reference}`);
+      }
+      const apiAt = await api.at(finalizedHash);
+      const account = await apiAt.query.system.account(address);
+      const voucherAccount = await apiAt.query.assets.account(AGENT_VOUCHER_ASSET_ID, address);
+      return { finalizedHash, header, account, voucherAccount };
+    } catch (error) {
+      lastError = error;
+      await new Promise(resolve => setTimeout(resolve, 700 + Math.floor(Math.random() * 600)));
     }
   }
   throw lastError;
@@ -345,13 +426,10 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
   try {
     const genesisHash = api.genesisHash.toHex();
     if (genesisHash.toLowerCase() !== GENESIS.toLowerCase()) throw new Error('FLOP Testnet genesis mismatch');
-    const finalizedHash = await api.rpc.chain.getFinalizedHead();
-    const header = await api.rpc.chain.getHeader(finalizedHash);
+    const { finalizedHash, header, account, voucherAccount } = await readConsistentFinalizedState(api, pair.address);
     const finalizedBlock = BigInt(header.number.toString());
-    const account = await api.query.system.account(pair.address);
     const free = BigInt(account.data.free.toString());
     const reserved = BigInt(account.data.reserved.toString());
-    const voucherAccount = await api.query.assets.account(AGENT_VOUCHER_ASSET_ID, pair.address);
     const voucherBalance = assetBalanceRaw(voucherAccount);
     const assetEscrowCounter = BigInt((await api.query.hasStation.assetEscrowCounter()).toString());
 

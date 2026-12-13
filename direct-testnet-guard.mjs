@@ -387,6 +387,15 @@ export function isFeeMultiplierSafe(rawMultiplier, cap) {
   return BigInt(rawMultiplier) <= cap;
 }
 
+// Round a mailbox minExpiry DOWN to a bucket so identical requests share the CDN cache. Rounding down
+// only widens the result set; callers must still drop offers with expiry <= finalizedBlock.
+export function bucketMinExpiry(minExpiry, bucket = 25n) {
+  const value = BigInt(minExpiry);
+  const size = BigInt(bucket);
+  if (value < 0n || size <= 0n) throw new Error('minExpiry must be >= 0 and bucket > 0');
+  return (value / size) * size;
+}
+
 export function isDefinitelyPreSubmitFailure(output) {
   // The CLI prints failures as `STOP: PRE_SUBMIT: ...`, so allow that prefix; otherwise a harmless
   // preflight failure was treated as an ambiguous paid operation and froze the autopilot for 45 min.

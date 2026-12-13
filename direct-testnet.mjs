@@ -20,6 +20,7 @@ import {
   feeWindowDecision,
   budgetedOpenFee,
   parseAvoidMiners,
+  bucketMinExpiry,
 } from './direct-testnet-guard.mjs';
 
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
@@ -166,17 +167,39 @@ function parseAskArgs(args) {
   return { model, prompt: prompt.join(' ').trim(), escrow, maxOpenFee };
 }
 
+// The mailbox sits behind a 9 s Cloudflare cache keyed by the full URL. A minExpiry that changes every
+// block always misses the cache and hits an origin that answers 503/502/504 under load, and one failed
+// page used to discard the whole read. Round minExpiry DOWN (a superset: stale offers are still filtered
+// by `expiry > finalizedBlock` later) and retry each page.
+const MAILBOX_EXPIRY_BUCKET = 25n;
+const MAILBOX_PAGE_ATTEMPTS = 4;
+async function fetchOfferPage(url, indexerUrl) {
+  let lastError;
+  for (let attempt = 1; attempt <= MAILBOX_PAGE_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      if (response.ok) return await response.json();
+      lastError = new Error(`${indexerUrl} returned HTTP ${response.status}`);
+      if (![429, 500, 502, 503, 504].includes(response.status)) throw lastError;
+    } catch (error) {
+      lastError = error;
+      if (/returned HTTP (?!429|50[0234])/.test(String(error?.message ?? ''))) throw error;
+    }
+    if (attempt < MAILBOX_PAGE_ATTEMPTS) await new Promise(resolve => setTimeout(resolve, 1500 * attempt + Math.floor(Math.random() * 500)));
+  }
+  throw lastError;
+}
+
 async function fetchAllOfferRows(indexerUrl, modelHash, minExpiry) {
   const rows = [];
+  const bucketedExpiry = bucketMinExpiry(minExpiry, MAILBOX_EXPIRY_BUCKET);
   for (let offset = 0; offset < 1000; offset += 100) {
     const url = new URL('/api/session-offers', indexerUrl);
     url.searchParams.set('model', modelHash);
-    url.searchParams.set('minExpiry', minExpiry.toString());
+    url.searchParams.set('minExpiry', bucketedExpiry.toString());
     url.searchParams.set('limit', '100');
     url.searchParams.set('offset', String(offset));
-    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error(`${indexerUrl} returned HTTP ${response.status}`);
-    const page = await response.json();
+    const page = await fetchOfferPage(url, indexerUrl);
     rows.push(...(page.data ?? []));
     if (!page.pagination?.hasMore) break;
   }

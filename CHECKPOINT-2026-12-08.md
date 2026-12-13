@@ -135,3 +135,13 @@ Confirm /opt/flop-agent/node_modules is current (`npm ci` if needed after a fres
 - Preflight with 0.12.1: ready, minimum refill spend 0.425 FLOP.
 - Last grant confirmed 2026-12-11 00:04 UTC (balance ~10.49 FLOP). Autopilot waiting on infrastructure: public RPC 429/WS drops and official mailbox HTTP 503; it backs off and retries (rpc_unavailable class).
 - Voucher rule announced (Dec 9): vouchers = min(escrow, G_n processed x fixed price). Not yet visible: the last two mints were 1:1 to escrow.
+
+---
+## 2026-12-13: why the agent idled for 2 days, and the fix
+
+- Market was healthy (Qwen3-14B: ~215k channels and ~167k distinct agents in 24 h). Our runs failed to find a route.
+- Root cause 1 (ours): the official mailbox read used `minExpiry = finalized block + 1`, which changes every block, so every request missed the 9 s Cloudflare cache and hit an origin that answers 502/503/504 under load. The read had no retry and one failed page (of up to 10) discarded the whole mailbox result, leaving only the small fallback list. Fix: `fetchOfferPage` retries 429/5xx four times with backoff, and `minExpiry` is rounded DOWN to a 25-block bucket (`bucketMinExpiry`); expired offers are still filtered later by `expiry > finalizedBlock`.
+- Root cause 2 (ours): the autopilot model list had only 4B/8B/1.7B. Qwen3-4B has 0 ready endpoints; 14B has 43 and 8B 18. Order is now 14B, 8B, 4B, 1.7B (`route.conf`). Vouchers do not depend on the model.
+- Root cause 3 (ours, 12-12): `STOP: PRE_SUBMIT:` output froze the state; fixed and covered by the watchdog.
+- Result after the fix on the server: routes found for 14B and 8B, session settled, +9.9488 vouchers (open fee 0.039 FLOP). Faucet answered `faucet_busy` (capacity full, nothing paid); the worker retries by the llms.txt rules.
+- Tests: 70/70 (`node --test test/` only; plain `node --test` on the server also picks up copies under backups/ and shows false failures).

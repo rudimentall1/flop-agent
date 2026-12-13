@@ -804,3 +804,13 @@ test('uses the ordinary short retry window for a high network fee multiplier blo
   assert.equal(result.reason, 'blocked_backoff');
   assert.equal(result.retryAt, now + 15 * 60 * 1000);
 });
+
+test('buckets the mailbox minExpiry downwards so requests share the CDN cache and never exclude live offers', async () => {
+  const { bucketMinExpiry } = await import('../direct-testnet-guard.mjs');
+  assert.equal(bucketMinExpiry(1341731n), 1341725n);
+  assert.equal(bucketMinExpiry('1341725'), 1341725n);
+  assert.equal(bucketMinExpiry(1341749n), 1341725n);
+  for (const block of [1n, 24n, 25n, 1341730n]) assert.ok(bucketMinExpiry(block) <= block, 'rounding must only widen the result set');
+  assert.throws(() => bucketMinExpiry(-1n));
+  assert.throws(() => bucketMinExpiry(10n, 0n));
+});

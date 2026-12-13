@@ -845,3 +845,11 @@ test('flags a block as stale by its on-chain timestamp without any external refe
   const rejected = { status: 'blocked', failureClass: 'rpc_rejected', lastAttemptAt: 1_000_000 };
   assert.equal(directAutoProbeDecision(rejected, 1_000_000 + 61_000).run, true);
 });
+
+test('rpc_rejected needs explorer proof of no open channel: unreachable explorer or an open channel fail closed', async () => {
+  const { canAutoReconcile } = await import('../direct-testnet-guard.mjs');
+  const stuck = { status: 'manual_reconcile_required', lastAttemptAt: 1 };
+  assert.equal(canAutoReconcile(stuck, null, Date.now(), 0).ok, false);                       // explorer down
+  assert.equal(canAutoReconcile(stuck, [{ status: 'open' }], Date.now(), 0).ok, false);       // channel exists
+  assert.equal(canAutoReconcile(stuck, [{ status: 'settled' }], Date.now(), 0).ok, true);     // only finished channels
+});

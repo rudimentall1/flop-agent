@@ -480,7 +480,11 @@ async function main() {
   const output = `${execution.stdout}\n${execution.stderr}`;
   // `1010: Invalid Transaction` from submitAndWatchExtrinsic: the node refused the extrinsic at pool validation
   // (e.g. a lagging RPC backend), so nothing was included and no fee was charged.
-  const rpcRejected = /submitAndWatchExtrinsic[^\n]*1010: Invalid Transaction/.test(output);
+  // The 1010 text alone is not proof (it could belong to a later extrinsic after a successful open), so it counts
+  // only without a timeout and when the explorer confirms the wallet has no open channel; if the explorer is
+  // unreachable the state stays manual_reconcile_required (fail closed).
+  const rpcRejected = !execution.timedOut && /submitAndWatchExtrinsic[^\n]*1010: Invalid Transaction/.test(output) &&
+    canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0).ok;
   const knownPreSubmit = rpcRejected || isDefinitelyPreSubmitFailure(output) ||
     /nothing was submitted|no channel was submitted|no channel-opening transaction was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers/i.test(output);
   const feeWindowMissed = knownPreSubmit && /FEE_WINDOW_MISSED/.test(output);

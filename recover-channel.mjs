@@ -1,4 +1,4 @@
-// Refund an OPEN channel whose SLA window has expired (computeChannel.timeout).
+﻿// Refund an OPEN channel whose SLA window has expired (computeChannel.timeout).
 // Usage: node recover-channel.mjs <channelId> [--execute]   (one channel)
 //        node recover-channel.mjs --auto                      (channels left open by the autopilot, from its state)
 // Without --execute/--auto it only prints the checks (read-only). Secrets are never printed.
@@ -13,7 +13,7 @@ const PASSWORD_FILE = '/root/.flop/faucet-password';
 const WALLET_ADDRESS = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
 const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
 const RPC = process.env.FLOP_TESTNET_WRITE_RPC ?? 'wss://testnet.flop.network';
-const MAX_FEE_FLOP = Number(process.env.FLOP_RECOVER_MAX_FEE ?? '1.0');
+const MAX_FEE_FLOP = Number(process.env.FLOP_RECOVER_MAX_FEE ?? '1.3');
 const STATE_FILE = process.env.FLOP_AUTO_STATE ?? '/root/.flop/direct-auto-state.json';
 const MAX_HEAD_AGE_MS = 60_000;
 

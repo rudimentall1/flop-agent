@@ -1,0 +1,12 @@
+[Unit]
+Description=FLOP refund of channels left open after an interrupted session
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/flop-agent
+UMask=0077
+Environment=FLOP_CLI_DIR=/root/.local/share/flop-cli/0.11.1
+ExecStart=/usr/bin/flock -n /run/lock/flop-agent-autopilot.lock /usr/bin/node /opt/flop-agent/recover-channel.mjs --auto
+TimeoutStartSec=300
+MemoryMax=1G

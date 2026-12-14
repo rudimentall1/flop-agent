@@ -853,3 +853,12 @@ test('rpc_rejected needs explorer proof of no open channel: unreachable explorer
   assert.equal(canAutoReconcile(stuck, [{ status: 'open' }], Date.now(), 0).ok, false);       // channel exists
   assert.equal(canAutoReconcile(stuck, [{ status: 'settled' }], Date.now(), 0).ok, true);     // only finished channels
 });
+
+test('extracts channel ids left open by a failed autopilot run from its state', async () => {
+  const { channelIdsFromState } = await import('../direct-testnet-guard.mjs');
+  const id = '0x9e5a0b644e99fef303ef3d9a23998829b2471d78ae937f4591e467391063ae74';
+  assert.deepEqual(channelIdsFromState({ detail: `STOP: on-chain recovery failed (channel ${id.toUpperCase().replace('0X', '0x')})` }), [id]);
+  assert.deepEqual(channelIdsFromState({ channelId: id, detail: `again ${id}` }), [id]);
+  assert.deepEqual(channelIdsFromState({ detail: 'no channel here, tx 0x1234' }), []);
+  assert.deepEqual(channelIdsFromState(null), []);
+});

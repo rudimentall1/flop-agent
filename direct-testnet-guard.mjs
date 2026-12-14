@@ -415,6 +415,15 @@ export function isBlockTimestampStale(blockTimestampMs, nowMs, maxAgeMs) {
   return now - block > Number(maxAgeMs);
 }
 
+// Channel ids a failed/stuck autopilot run may have left open (taken from its own state, newest first).
+export function channelIdsFromState(state) {
+  const ids = new Set();
+  for (const text of [state?.channelId, state?.detail]) {
+    for (const match of String(text ?? '').matchAll(/0x[0-9a-fA-F]{64}/g)) ids.add(match[0].toLowerCase());
+  }
+  return [...ids];
+}
+
 export function isDefinitelyPreSubmitFailure(output) {
   // The CLI prints failures as `STOP: PRE_SUBMIT: ...`, so allow that prefix; otherwise a harmless
   // preflight failure was treated as an ambiguous paid operation and froze the autopilot for 45 min.

@@ -527,8 +527,13 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     }
 
     const avoidMiners = parseAvoidMiners(process.env.FLOP_AVOID_MINERS);
+    // The fee-window waiter stops OFFER_EXPIRY_SAFETY_BLOCKS before the offer expires; an offer with less
+    // life than that fails at once ("offer expiry near", 0 blocks watched; seen 2026-12-16). Skip such
+    // offers when choosing candidates instead of burning the whole run on them.
+    const minCandidateExpiry = finalizedBlock + OFFER_EXPIRY_SAFETY_BLOCKS;
     const candidates = selectRoutableOffers(candidateRows, model, escrowCap, MAX_DURATION_SECONDS, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE)
-      .filter(candidate => !avoidMiners.has(candidate.offer.miner));
+      .filter(candidate => !avoidMiners.has(candidate.offer.miner))
+      .filter(candidate => BigInt(candidate.offer.expiry) > minCandidateExpiry);
     if (candidates.length === 0) {
       throw new Error(`No verified ${model} offers fit escrow ${formatFlopAmount(escrowCap)} FLOP after endpoint-recommended escrow and reliability filters. ${discoveryStatus}`);
     }

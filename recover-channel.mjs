@@ -103,10 +103,22 @@ try {
     if (!(finalizedBlock > deadline)) { skip(channelId, 'SLA window not expired'); continue; }
 
     // No waiting for a cheap block: idle escrow costs more than the fee difference. Above the cap, the timer retries.
+    // Cap: min(25% of escrow, 5 FLOP); once the channel has been expired for over 2 hours, 50% of escrow,
+    // because waiting longer costs more than the fee. FLOP_RECOVER_MAX_FEE, if set, overrides the first cap.
+    const escrowFlop = Number(BigInt(channel.escrow) / 10n ** 12n) / 1e6;
+    let expiredAgeMs = 0;
+    try {
+      const deadlineHash = await api.rpc.chain.getBlockHash(Number(deadline));
+      const deadlineTs = Number((await (await api.at(deadlineHash)).query.timestamp.now()).toString());
+      const nowTs = Number((await (await api.at(finalizedHash)).query.timestamp.now()).toString());
+      if (deadlineTs > 0 && nowTs > deadlineTs) expiredAgeMs = nowTs - deadlineTs;
+    } catch { /* unknown age: use the first cap */ }
+    const baseCap = process.env.FLOP_RECOVER_MAX_FEE ? MAX_FEE_FLOP : Math.min(escrowFlop * 0.25, 5);
+    const cap = expiredAgeMs > 2 * 3_600_000 ? escrowFlop * 0.5 : baseCap;
     const info = await api.tx.computeChannel.timeout(channelId).paymentInfo(pair);
     const feeFlop = Number(BigInt(info.partialFee.toString()) / 10n ** 12n) / 1e6;
-    console.log(JSON.stringify({ estimatedFeeFlop: feeFlop, maxFeeFlop: MAX_FEE_FLOP, execute }));
-    if (feeFlop > MAX_FEE_FLOP) { skip(channelId, 'fee above the cap; will retry on the next run'); continue; }
+    console.log(JSON.stringify({ estimatedFeeFlop: feeFlop, maxFeeFlop: Number(cap.toFixed(3)), escrowFlop, expiredAgeMinutes: Math.round(expiredAgeMs / 60000), execute }));
+    if (feeFlop > cap) { skip(channelId, 'fee above the cap; will retry on the next run'); continue; }
     if (!execute) { console.log('dry run only: pass --execute to submit'); continue; }
     const client = new ComputeChannelChainClient(new FlopChainSubmitter(api, pair, true));
     const result = await client.timeout(channelId);

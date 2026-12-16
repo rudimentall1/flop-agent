@@ -19,14 +19,34 @@ const MAX_HEAD_AGE_MS = 60_000;
 
 const auto = process.argv.includes('--auto');
 const execute = auto || process.argv.includes('--execute');
+const EXPLORER_API = 'https://testnet.flopscan.io';
 let state = null;
 let channelIds = [];
 if (auto) {
   try { state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { process.exit(0); }
   if (!['manual_reconcile_required', 'running', 'blocked'].includes(state?.status)) process.exit(0);
   const { channelIdsFromState } = await import('./direct-testnet-guard.mjs');
-  channelIds = channelIdsFromState(state);
-  if (channelIds.length === 0) process.exit(0);
+  // The autopilot state is not always enough: when a run is killed by its timeout the channel id never
+  // reaches the state (seen 2026-12-16, 20 FLOP stuck). Also ask the explorer for this wallet's open channels.
+  // Fail closed: if the explorer cannot be read, never conclude that nothing is open.
+  const openFromExplorer = async () => fetch(`${EXPLORER_API}/api/compute-channels?agent=${encodeURIComponent(WALLET_ADDRESS)}`, { signal: AbortSignal.timeout(15000) })
+    .then(r => r.ok ? r.json() : null).then(j => (Array.isArray(j?.data) ? j.data : null))
+    .then(rows => rows ? rows.filter(r => /open|pending/i.test(String(r?.status ?? r?.state ?? '')) && r?.channelId).map(r => String(r.channelId).toLowerCase()) : null)
+    .catch(() => null);
+  const discovered = await openFromExplorer();
+  channelIds = [...new Set([...channelIdsFromState(state), ...(discovered ?? [])])];
+  if (channelIds.length === 0) {
+    // Nothing open per the explorer: release a state frozen on an ambiguous operation so the autopilot resumes.
+    if (discovered !== null && state?.status === 'manual_reconcile_required' && state?.failureClass === 'ambiguous_paid_operation') {
+      const next = { ...state, status: 'blocked', failureClass: 'channel_recovered', reconciledAt: Date.now(), lastAttemptAt: Date.now() - 3600e3 };
+      delete next.retryAt;
+      const temp = `${STATE_FILE}.rc-${process.pid}`;
+      fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+      fs.renameSync(temp, STATE_FILE);
+      console.log(JSON.stringify({ stateReleased: true, reason: 'no open channel for the wallet' }));
+    }
+    process.exit(0);
+  }
 } else {
   channelIds = [process.argv[2]];
 }
@@ -91,17 +111,17 @@ try {
     const client = new ComputeChannelChainClient(new FlopChainSubmitter(api, pair, true));
     const result = await client.timeout(channelId);
     console.log(JSON.stringify({ channelId, refunded: String(result.refunded), txHash: result.txHash }));
-    // Release the autopilot only if it was frozen on exactly this channel.
-    if (auto) {
-      const current = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-      if (current.status === 'manual_reconcile_required' && String(current.detail ?? '').toLowerCase().includes(channelId.toLowerCase())) {
-        const next = { ...current, status: 'blocked', failureClass: 'channel_recovered', reconciledAt: Date.now(), lastAttemptAt: Date.now() - 3600e3 };
-        delete next.retryAt;
-        const temp = `${STATE_FILE}.rc-${process.pid}`;
-        fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-        fs.renameSync(temp, STATE_FILE);
-        console.log(JSON.stringify({ stateReleased: true }));
-      }
+  }
+  // Release a state stuck on an ambiguous paid operation once no open channel is left for the wallet.
+  if (auto && state?.status === 'manual_reconcile_required' && state?.failureClass === 'ambiguous_paid_operation') {
+    const remaining = await openFromExplorer();
+    if (remaining !== null && remaining.length === 0) {
+      const next = { ...state, status: 'blocked', failureClass: 'channel_recovered', reconciledAt: Date.now(), lastAttemptAt: Date.now() - 3600e3 };
+      delete next.retryAt;
+      const temp = `${STATE_FILE}.rc-${process.pid}`;
+      fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+      fs.renameSync(temp, STATE_FILE);
+      console.log(JSON.stringify({ stateReleased: true }));
     }
   }
 } finally {

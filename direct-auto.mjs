@@ -63,8 +63,12 @@ function runNode(args, timeoutMs) {
     child.stderr.on('data', chunk => { stderr += chunk.toString(); });
     child.on('error', error => finish({ code: null, error: error.message, stdout, stderr }));
     child.on('close', code => finish({ code, stdout, stderr }));
+    // A child stuck in an RPC call or a socket read may ignore SIGTERM; give it 5 s and then SIGKILL.
+    // (2026-12-16: a timed-out run left an OPEN channel because the killed child never closed it.)
     const timer = setTimeout(() => {
       child.kill('SIGTERM');
+      const hard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000);
+      hard.unref();
       finish({ code: null, timedOut: true, stdout, stderr });
     }, timeoutMs);
   });

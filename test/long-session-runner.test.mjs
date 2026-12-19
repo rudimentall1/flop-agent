@@ -97,13 +97,14 @@ test('bare open is accepted only when pinned to the preflight-signed miner, mode
   const state = {
     miner, pair: { publicKey: minerBytes },
     identity: { modelHash, measuredRoot, decodePolicyHash, precision: 16 },
-    selectedOffer: { offer: { miner: minerBytes, nonce: 777n, modelHash, precision: 16, enclaveKey } },
+    selectedOffer: { offer: { miner: minerBytes, nonce: 777n, modelHash, precision: 16, enclaveKey, min_escrow: 400000000000000000n } },
     report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { nonce: '777', enclave_matches_v2_proof: true } },
   };
   const args = [miner, modelHash, measuredRoot, decodePolicyHash, 16, enclaveKey, agentKey,
     { max_turns: 3, max_duration: 900n, reattest_every: 1 }, 410000000000000000n, 123456n, 'Standard'];
   const accepted = assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
   assert.equal(accepted.escrow, 410000000000000000n);
+  assert.equal(accepted.signedMinEscrow, 400000000000000000n);
   assert.throws(() => assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 7), { max_turns: 16, max_duration: 900n, reattest_every: 1 }, ...args.slice(8)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 17 }), /17-turn/);
   const refreshedBareArgs = [...args.slice(0, 9), 987654321n, args[10]];
   assert.equal(assertBareOpenMatchesVerifiedRoute({ args: refreshedBareArgs, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n }).nonce, '987654321');
@@ -126,11 +127,12 @@ test('accepts a fresh miner-signed offer only when its miner, model and enclave 
     report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { nonce: '777', enclave_matches_v2_proof: true } },
   };
   const freshOffer = { miner: minerBytes, model_hash: modelHash, precision: 16, enclave_key: enclaveKey,
-    sla: { max_turns: 1024, max_duration: 1200n, reattest_every: 1 }, nonce: 999n, minEscrow: 400000000000000000n, forward: null };
+    sla: { max_turns: 1024, max_duration: 1800n, reattest_every: 1 }, nonce: 999n, min_escrow: 400000000000000000n, forward: null };
   const args = [freshOffer, signature, measuredRoot, decodePolicyHash, agentKey, 410000000000000000n, signature, 'Standard'];
   const accepted = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
   assert.equal(accepted.nonce, '999', 'fresh signed offer nonce may differ from the listing nonce');
   assert.equal(accepted.escrow, 410000000000000000n);
+  assert.equal(accepted.signedMinEscrow, 400000000000000000n);
   assert.throws(() => assertOfferOpenMatchesVerifiedRoute({ args: [{ ...freshOffer, sla: { ...freshOffer.sla, max_turns: 16 } }, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 17 }), /17-turn workflow/);
   assert.throws(() => assertOfferOpenMatchesVerifiedRoute({ args: [{ ...freshOffer, enclave_key: bytes(9) }, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n }), /enclave key/);
 });

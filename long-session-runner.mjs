@@ -118,7 +118,7 @@ export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock,
   return BigInt(String(offer.maxDuration ?? 0)) >= minWindowBlocks
     && BigInt(String(offer.maxDuration ?? 0)) <= maxLockBlocks
     && BigInt(String(offer.expiry ?? 0)) > BigInt(finalizedBlock) + 5n
-    && BigInt(String(offer.minEscrow ?? 0)) <= BigInt(maxEscrow);
+    && BigInt(String(offer.minEscrow ?? offer.min_escrow ?? 0)) <= BigInt(maxEscrow);
 }
 
 export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3 }) {
@@ -156,10 +156,11 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
     throw new Error('offer acceptance signatures or agent session key are invalid');
   }
   const escrow = BigInt(String(escrowRaw));
-  const escrowFloor = reconcileMinimumEscrow(state.catalogMinEscrowFlop, offer.minEscrow);
+  const signedMinEscrow = offer.minEscrow ?? offer.min_escrow ?? pinned.minEscrow ?? pinned.min_escrow;
+  const escrowFloor = reconcileMinimumEscrow(state.catalogMinEscrowFlop, signedMinEscrow);
   if (escrow < escrowFloor.requiredRaw) throw new Error(`fresh signed offer minimum ${escrowFloor.signedRaw} and catalog minimum ${escrowFloor.catalogRaw} exceed the requested escrow ${escrow}`);
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('offer opening escrow is outside the verified cap');
-  return { escrow, nonce, enclaveKey: asHex(offerEnclaveKey) };
+  return { escrow, nonce, enclaveKey: asHex(offerEnclaveKey), signedMinEscrow: escrowFloor.signedRaw };
 }
 
 export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3 }) {
@@ -198,7 +199,7 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
   const escrow = BigInt(String(escrowRaw));
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
   if (!/^\d+$/.test(String(nonce))) throw new Error('bare open channel nonce is invalid');
-  return { escrow, nonce: String(nonce), enclaveKey: asHex(enclaveKey) };
+  return { escrow, nonce: String(nonce), enclaveKey: asHex(enclaveKey), signedMinEscrow: BigInt(String(offer.minEscrow ?? offer.min_escrow ?? state.signedMinEscrow ?? 0)) };
 }
 
 export function buildLongSessionMessages(prompt, priorOutputs, step, maxTurns = LONG_SESSION_TARGET_TURNS) {
@@ -427,17 +428,20 @@ export async function runLongSessionTask({
   const submitter = new computeChannel.FlopChainSubmitter(api, state.pair, true);
   const originalPrepare = submitter.prepare.bind(submitter);
   submitter.prepare = async (pallet, method, args, ...rest) => {
+    let signedMinEscrowForGuard = state.signedMinEscrow ?? state.selectedOffer?.offer?.minEscrow ?? state.selectedOffer?.offer?.min_escrow ?? (state.report?.selected_offer?.min_escrow_flop ? parseFlopAmount(state.report.selected_offer.min_escrow_flop) : null);
     if (pallet !== 'computeChannel') throw new Error(`PRE_SUBMIT: long-session refused unexpected spend pallet ${pallet}`);
     try {
     if (method === 'openChannelWithOffer' || method === 'openChannelWithProfiledOffer') {
       const verified = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns });
+      signedMinEscrowForGuard = verified.signedMinEscrow;
       const used = await api.query.computeChannel.usedOfferNonces(state.miner, verified.nonce);
       if (used.isSome) throw new Error('miner-signed offer nonce was already used on-chain');
       const capacity = await state.readMinerCapacity(api, state.miner);
       const capacityCheck = assessMinerCapacity(capacity);
       if (!capacityCheck.eligible) throw new Error(`long-session miner no longer has verified capacity: ${capacityCheck.reason}`);
     } else if (method === 'openChannel') {
-      assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns });
+      const verified = assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns });
+      signedMinEscrowForGuard = verified.signedMinEscrow;
       const capacity = await state.readMinerCapacity(api, state.miner);
       const capacityCheck = assessMinerCapacity(capacity);
       if (!capacityCheck.eligible) throw new Error(`long-session bare-open miner no longer has verified capacity: ${capacityCheck.reason}`);
@@ -463,7 +467,7 @@ export async function runLongSessionTask({
     const multiplier = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
     if (!isFeeMultiplierSafe(multiplier.toString(), maxFeeMultiplierRaw)) throw new Error('long-session fee multiplier exceeds the configured safe cap');
     assertPaidPreflight({
-      miner: state.miner, escrow: ask.escrow, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: state.signedMinEscrow,
+      miner: state.miner, escrow: ask.escrow, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: signedMinEscrowForGuard,
       freeBalance: parseFlopAmount(state.report.free_balance_flop),
       reservedBalance: parseFlopAmount(state.report.reserved_balance_flop),
       openFee: fee, feeMultiplierRaw: multiplier,
@@ -617,7 +621,7 @@ executionError = error;
   const settled = settlementIsConfirmed(channelState, settlement);
   const report = {
     completed_at: new Date().toISOString(), session_run_id: sessionRunId, network: 'FLOP Testnet', miner: state.miner,
-    endpoint: state.endpoint, model, workflow: 'long-session-plan-review-final',
+    endpoint: state.endpoint, model, workflow: 'long-session-17-phase-growing-context',
     channel_id: verifiedRecords.at(-1)?.channel ?? null,
     channel_ids: verifiedRecords.map(record => record.channel),
     settlement_tx: settlement.txHash, settlement, channel_state: channelState,

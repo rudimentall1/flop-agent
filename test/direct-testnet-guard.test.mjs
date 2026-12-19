@@ -784,6 +784,7 @@ test('counts actual miner-paid compute, not the full escrow, against the daily s
 test('only treats an explicit pre-submit marker as a safe retry after a CLI failure', async () => {
   const { isDefinitelyPreSubmitFailure } = await import('../direct-testnet-guard.mjs');
   assert.equal(isDefinitelyPreSubmitFailure('PRE_SUBMIT: RPC unreachable before wallet preflight; no transaction submitted'), true);
+  assert.equal(isDefinitelyPreSubmitFailure('{\"execution_error\":\"PRE_SUBMIT: signed min_escrow is unavailable\"}'), true, 'explicit pre-submit markers remain safe when nested in a JSON report');
   assert.equal(isDefinitelyPreSubmitFailure('RPC unreachable while waiting for settlement'), false);
   assert.equal(isDefinitelyPreSubmitFailure('channel open outcome unknown'), false);
   assert.equal(isDefinitelyPreSubmitFailure('opening escrow 450000000000000000 would pass the lifetime budget'), true);

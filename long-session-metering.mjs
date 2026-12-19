@@ -77,3 +77,9 @@ export function remainingSessionBudget(dailyCap, reportedMinerSpend, journalDebi
   const journalRemaining = dailyCap > journalDebit ? dailyCap - journalDebit : 0n;
   return spendRemaining < journalRemaining ? spendRemaining : journalRemaining;
 }
+
+
+// The SDK subtracts its journal debit internally; pass it the absolute limit, not the pre-subtracted remainder.
+export function budgetLimitForJournaledSdk(dailyCap, reportedMinerSpend, journalDebit) {
+  return journalDebit + remainingSessionBudget(dailyCap, reportedMinerSpend, journalDebit);
+}

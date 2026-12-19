@@ -13,7 +13,7 @@ import {
   settledInferenceSpendRaw,
   normalizeMailboxSignedOffer,
 } from './direct-testnet-guard.mjs';
-import { estimateWorstCaseTurnGn, loadVerifiedModelMeter, remainingSessionBudget } from './long-session-metering.mjs';
+import { estimateWorstCaseTurnGn, loadVerifiedModelMeter, remainingSessionBudget, budgetLimitForJournaledSdk } from './long-session-metering.mjs';
 import { assertDecodePolicyUnchanged, getCachedTemperature, parseDecodePolicy400, parseTemperatureHints, setCachedTemperature } from './adaptive-temperature.mjs';
 import { assertPaidPreflight, estimateSettlementFee, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
 
@@ -314,11 +314,14 @@ export async function runLongSessionTask({
   const dailySpent = dailyMinerSpend(reportDir);
   const initialJournalSnapshot = await captureLockedJournalSnapshot(journal);
   const priorChannelIds = new Set(initialJournalSnapshot.channels.map(record => String(record.channel).toLowerCase()));
-  const budgetPlanck = remainingSessionBudget(cap, dailySpent, initialJournalSnapshot.debit);
-  if (budgetPlanck < minChannelPlanck) {
+  const remainingBudget = remainingSessionBudget(cap, dailySpent, initialJournalSnapshot.debit);
+  if (remainingBudget < minChannelPlanck) {
     await journal.release();
-    throw new Error(`PRE_SUBMIT: daily budget remaining ${formatFlopAmount(budgetPlanck)} FLOP is below the route minimum ${formatFlopAmount(minChannelPlanck)} FLOP`);
+    throw new Error(`PRE_SUBMIT: daily budget remaining ${formatFlopAmount(remainingBudget)} FLOP is below the route minimum ${formatFlopAmount(minChannelPlanck)} FLOP`);
   }
+  // LongSession.open() subtracts journal.budgetDebit() itself. Give it the absolute ceiling
+  // corresponding to our independently computed remaining budget; do not subtract the journal twice.
+  const budgetPlanck = budgetLimitForJournaledSdk(cap, dailySpent, initialJournalSnapshot.debit);
 
   const capturedSettlements = [];
   const trackedFetch = captureSettledResponse(fetchImpl, capturedSettlements, { endpoint: state.endpoint, miner: state.miner, model });

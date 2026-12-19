@@ -779,6 +779,7 @@ test('only treats an explicit pre-submit marker as a safe retry after a CLI fail
   assert.equal(isDefinitelyPreSubmitFailure('PRE_SUBMIT: RPC unreachable before wallet preflight; no transaction submitted'), true);
   assert.equal(isDefinitelyPreSubmitFailure('RPC unreachable while waiting for settlement'), false);
   assert.equal(isDefinitelyPreSubmitFailure('channel open outcome unknown'), false);
+  assert.equal(isDefinitelyPreSubmitFailure('opening escrow 450000000000000000 would pass the lifetime budget'), true);
 });
 
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateWorstCaseTurnGn, remainingSessionBudget } from '../long-session-metering.mjs';
+import { estimateWorstCaseTurnGn, remainingSessionBudget, budgetLimitForJournaledSdk } from '../long-session-metering.mjs';
 
 test('worst-case metering counts the full UTF-8 chat history and reserves a safety margin', () => {
   let measured;
@@ -36,4 +36,16 @@ test('daily session budget is bounded by both reported miner spend and journal d
   assert.equal(remainingSessionBudget(40n, 7n, 12n), 28n);
   assert.equal(remainingSessionBudget(40n, 35n, 12n), 5n);
   assert.equal(remainingSessionBudget(40n, 45n, 0n), 0n);
+});
+
+
+test('SDK receives an absolute budget limit and deducts the journal debit exactly once', () => {
+  const cap = 5_000_000_000_000_000_000n;
+  const spent = 0n;
+  const journalDebit = 3_140_000_000_000_000_000n;
+  const remaining = remainingSessionBudget(cap, spent, journalDebit);
+  const sdkLimit = budgetLimitForJournaledSdk(cap, spent, journalDebit);
+  assert.equal(remaining, 1_860_000_000_000_000_000n);
+  assert.equal(sdkLimit, 5_000_000_000_000_000_000n);
+  assert.equal(sdkLimit - journalDebit, remaining);
 });

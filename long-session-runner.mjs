@@ -72,7 +72,7 @@ export async function captureLockedJournalSnapshot(journal) {
   await journal.acquire();
   try {
     const state = journal.state();
-    return { channels: state.channels, debit: journal.budgetDebit() };
+    return { channels: state.channels, entries: state.entries ?? [], debit: journal.budgetDebit() };
   } catch (error) {
     await journal.release();
     throw new Error(`PRE_SUBMIT: spend journal lock/read failed before any channel purchase: ${error.message}`);
@@ -84,6 +84,55 @@ function asHex(value) {
   if (value?.toHex) return value.toHex().toLowerCase();
   if (value instanceof Uint8Array || Buffer.isBuffer(value)) return `0x${Buffer.from(value).toString('hex')}`;
   return '';
+}
+
+export async function filterUnusedSignedOffers(offers, { runtime, miner, matchesOffer = () => true }) {
+  const candidates = Array.isArray(offers) ? offers.filter(item => item?.offer && matchesOffer(item.offer)) : [];
+  const unused = [];
+  for (const item of candidates) {
+    if (item.offer.nonce === undefined || item.offer.nonce === null) continue;
+    const used = await runtime.offerNonceUsed(miner, BigInt(String(item.offer.nonce)));
+    if (!used) unused.push(item);
+  }
+  return unused;
+}
+
+export async function openLongSessionWithNonceRetry({ open, journal, api, initialEntryCount = 0, maxRetries = 1 }) {
+  let entryCursor = initialEntryCount;
+  let retries = 0;
+  const failedOpenAttempts = [];
+  while (true) {
+    try {
+      const session = await open();
+      return { session, failedOpenAttempts, attempts: retries + 1 };
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      if (!/OfferNonceUsed/i.test(message)) throw error;
+      const snapshot = await captureLockedJournalSnapshot(journal);
+      const newEntries = snapshot.entries.slice(entryCursor);
+      entryCursor = snapshot.entries.length;
+      const failed = [...newEntries].reverse().find(entry => entry.kind === 'open'
+        && entry.status === 'failed' && /OfferNonceUsed/i.test(String(entry.reason ?? '')));
+      await journal.release();
+      if (!failed?.channel || failed.finalizedFee?.dispatchFailed !== true) {
+        throw new Error(`DISPATCH_FAILED: OfferNonceUsed without finalized failed-open journal evidence: ${message}`, { cause: error });
+      }
+      const channel = await api.query.computeChannel.channels(failed.channel);
+      if (channel.isSome) {
+        throw new Error(`DISPATCH_FAILED: OfferNonceUsed but channel ${failed.channel} exists; manual reconciliation required`, { cause: error });
+      }
+      failedOpenAttempts.push({
+        channel_id: failed.channel,
+        tx_hash: failed.txHash ?? null,
+        fee_flop: formatFlopAmount(BigInt(failed.finalizedFee.actualFee ?? '0')),
+        reason: String(failed.reason),
+      });
+      if (retries >= maxRetries) {
+        throw new Error(`DISPATCH_FAILED: miner offer nonce was consumed again after ${retries + 1} open attempts; no channel was created`, { cause: error });
+      }
+      retries += 1;
+    }
+  }
 }
 
 export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 3 } = {}) {
@@ -403,8 +452,6 @@ export async function runLongSessionTask({
   const sdkModule = await import(sdk.sdkUrl);
   const computeChannel = assertLongSessionSupport(sdkModule);
   const { u8aToHex } = await import(sdk.polkadot.utilUrl);
-  const { decodeAddress, signatureVerify } = await import(sdk.polkadot.utilCryptoUrl);
-  const { sessionOfferMessage } = await import(new URL('./compute-channel/offers.js', sdk.sdkUrl).href);
   const { api, meter } = await refreshLongSessionChainState({ state, sdkModule, model, computeChannel, u8aToHex });
   const modelIdentity = { ...state.identity, backendModelName: state.identity.registryModel };
   const minChannelPlanck = routeMinimumEscrow(state.report);
@@ -431,6 +478,7 @@ export async function runLongSessionTask({
   const capturedSettlements = [];
   const trackedFetch = captureSettledResponse(fetchImpl, capturedSettlements, { endpoint: state.endpoint, miner: state.miner, model });
   let longSession;
+  let failedOpenAttempts = [];
   try {
   const runtimeConfig = {
     api, miner: state.miner, endpoint: state.endpoint, modelIdentity,
@@ -442,30 +490,16 @@ export async function runLongSessionTask({
   if (!/^\d+$/.test(preflightOfferNonce) || !Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < maxTurns) {
     throw new Error(`preflight-verified route does not support the required ${maxTurns}-turn workflow`);
   }
-  const verifiedOfferFilter = ({ offer }) => matchesVerifiedOfferIdentity(offer, state, { minTurns: maxTurns });
+  const verifiedOfferFilter = offer => matchesVerifiedOfferIdentity(offer, state, { minTurns: maxTurns });
+  const filterUnused = offers => filterUnusedSignedOffers(offers, { runtime, miner: state.miner, matchesOffer: verifiedOfferFilter });
   const unfilteredOffers = runtime.offers.bind(runtime);
-  runtime.offers = async identity => (await unfilteredOffers(identity)).filter(verifiedOfferFilter);
+  runtime.offers = async identity => filterUnused(await unfilteredOffers(identity));
   if (typeof runtime.requestOffer === 'function') {
     const requestFreshOffer = runtime.requestOffer.bind(runtime);
-    runtime.requestOffer = async (...args) => {
-      const prefetched = normalizeMailboxSignedOffer(state.liveOfferProbe?.offer);
-      if (prefetched && matchesVerifiedOfferIdentity(prefetched.offer, state, { minTurns: maxTurns })) {
-        let signatureValid = false;
-        try {
-          const message = sessionOfferMessage(api.genesisHash.toU8a(), prefetched.offer);
-          signatureValid = signatureVerify(message, prefetched.minerSignature, decodeAddress(state.miner)).isValid;
-        } catch { signatureValid = false; }
-        if (signatureValid) {
-          const block = await runtime.finalizedBlock();
-          const used = await runtime.offerNonceUsed(state.miner, prefetched.offer.nonce);
-          if (prefetchedOfferCanBeReused({ signedOffer: prefetched, state, finalizedBlock: block, nonceUsed: used, blockMs: runtime.blockMs, maxEscrow: ask.escrow, minTurns: maxTurns })) {
-            return [prefetched];
-          }
-        }
-      }
-      return (await requestFreshOffer(...args)).filter(verifiedOfferFilter);
-    };
+    runtime.requestOffer = async (...args) => filterUnused(await requestFreshOffer(...args));
   }
+  // Do not fall back to an unsigned bare open if the miner has no fresh, unused signed offer.
+  runtime.unconsented = null;
   if (state.indexerUrl !== FLOPMESH_INDEXER) {
     const primaryOffers = runtime.offers.bind(runtime);
     let fallbackRuntime;
@@ -475,7 +509,7 @@ export async function runLongSessionTask({
         if (!isRetryableIndexerError(error)) throw error;
         fallbackRuntime ??= await computeChannel.createLongSessionRuntime({ ...runtimeConfig, indexerUrl: FLOPMESH_INDEXER });
         const fallbackOffers = fallbackRuntime.offers.bind(fallbackRuntime);
-        runtime.offers = async value => (await fallbackOffers(value)).filter(verifiedOfferFilter);
+        runtime.offers = async value => filterUnused(await fallbackOffers(value));
         return runtime.offers(identity);
       }
     };
@@ -543,7 +577,7 @@ export async function runLongSessionTask({
     }
   };
 
-  longSession = await computeChannel.LongSession.open({
+  const openOptions = {
     api, submitter, journal, miner: state.miner, endpoint: state.endpoint, indexerUrl: state.indexerUrl,
     fetchImpl: trackedFetch, modelIdentity, windowSeconds: LONG_SESSION_MAX_LOCK_SECONDS, minOfferWindowSeconds: LONG_SESSION_MIN_OFFER_WINDOW_SECONDS,
     maxLockSeconds: LONG_SESSION_MAX_LOCK_SECONDS, maxChannelPlanck: ask.escrow, minChannelPlanck,
@@ -552,10 +586,17 @@ export async function runLongSessionTask({
     worstCaseTurnGn: envelope => estimateWorstCaseTurnGn(meter.arch, envelope, computeChannel.meteredReferenceGn),
     turnTimeoutSeconds, walletEvidence: true, beforeSpend, runtime,
     expectedOfferEnclaveKey: state.selectedOffer?.offer?.enclaveKey,
+  };
+  const opened = await openLongSessionWithNonceRetry({
+    open: () => computeChannel.LongSession.open(openOptions), journal, api,
+    initialEntryCount: initialJournalSnapshot.entries.length, maxRetries: 1,
   });
+  longSession = opened.session;
+  failedOpenAttempts = opened.failedOpenAttempts;
   } catch (error) {
     await journal.release();
-    throw new Error(`PRE_SUBMIT: long-session initialization failed before any channel purchase: ${error.message}`);
+    const dispatchFailed = /OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed/i.test(String(error?.message ?? error));
+    throw new Error(`${dispatchFailed ? 'DISPATCH_FAILED' : 'PRE_SUBMIT'}: long-session initialization failed: ${error.message}`, { cause: error });
   }
 
   const taskHash = createHash('sha256').update(`${model}\n${ask.prompt}`).digest('hex');
@@ -651,7 +692,9 @@ executionError = error;
   const finalJournalSnapshot = await captureLockedJournalSnapshot(journal);
   await journal.release();
   const allRecords = closeReport?.channels ?? finalJournalSnapshot.channels;
-  const records = allRecords.filter(record => !priorChannelIds.has(String(record.channel).toLowerCase()));
+  const failedOpenChannelIds = new Set(failedOpenAttempts.map(item => String(item.channel_id).toLowerCase()));
+  const records = allRecords.filter(record => !priorChannelIds.has(String(record.channel).toLowerCase())
+    && !failedOpenChannelIds.has(String(record.channel).toLowerCase()));
   const finalizedHash = await api.rpc.chain.getFinalizedHead();
   const at = await api.at(finalizedHash);
   const verifiedRecords = [];
@@ -678,6 +721,7 @@ executionError = error;
   const report = {
     completed_at: new Date().toISOString(), session_run_id: sessionRunId, network: 'FLOP Testnet', miner: state.miner,
     endpoint: state.endpoint, model, workflow: 'long-session-17-phase-growing-context',
+    failed_open_attempts: failedOpenAttempts,
     channel_id: verifiedRecords.at(-1)?.channel ?? null,
     channel_ids: verifiedRecords.map(record => record.channel),
     settlement_tx: settlement.txHash, settlement, channel_state: channelState,

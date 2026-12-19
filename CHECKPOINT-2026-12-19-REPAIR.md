@@ -214,3 +214,27 @@ Fixed by `refreshLongSessionChainState()` immediately before LongSession work: r
 Real Testnet read-only integration check passed in **5.2 seconds**: fresh write API connected, fresh HTTP API verified the Qwen3-14B architecture hash `0x21be0cda...`, finalized block `1640047`, free balance `53.394046594613576832` FLOP, reserved `1` FLOP, Agent Voucher balance `166.523325682532657762`. No transaction was submitted during this check.
 
 Production suite after this change: **138/138 passed**. The previously stopped dispatch is safe to reset to a retryable pre-submit state because it created no channel and no pending transaction. Do not count it as a paid session.
+
+### 2026-12-19 — Miner offer nonce race and bounded retry
+
+The first channel-open attempt after the RPC reconnect reached the chain but failed at dispatch with `computeChannel.OfferNonceUsed`. Finalized evidence:
+
+- Block `1640298`, extrinsic `0x13e572f86312ea5e9a28dbeefbcc15ba3be0443a47be2457f41b475d0a354f9a`.
+- Call `computeChannel.openChannelWithProfiledOffer`; event `system.ExtrinsicFailed` with the miner-scoped nonce-used error.
+- Actual fee charged: **1.161850947465 FLOP**. No escrow was transferred; channel `0xbf4903a7...` is absent from on-chain storage.
+- Zero inference turns, zero miner payment, zero aggregate G_n, no voucher issuance. Voucher balance remains `166.523325682532657762`; free balance after fee is `52.232195647148576832` FLOP.
+
+Cause: the SDK's indexed offer list was filtered by miner/model/enclave/turn count but not by `usedOfferNonces`. The preflight nonce check could pass and another participant could consume the same miner-scoped nonce before dispatch.
+
+Fix now in production source:
+
+- Filter both indexed and freshly requested signed offers against on-chain `usedOfferNonces` immediately before the SDK plans a purchase.
+- Never reuse the preflight-fetched offer in the paid path; request a fresh signed offer when the indexed list has no unused match.
+- Disable unsigned bare-open fallback. If no fresh unused signed offer exists, fail before a transaction.
+- Add one bounded retry only for a finalized `OfferNonceUsed` open failure, and only after the spend journal proves the failed dispatch and chain storage proves the channel was never created. The retry re-reads offers and filters the consumed nonce.
+- Record failed open attempts separately and exclude their nonexistent channels from paid-session settlement aggregation.
+- `DISPATCH_FAILED` / `OfferNonceUsed` is no longer misclassified as a safe pre-submit failure.
+
+Validation: **141/141 tests passed**; includes nonce filtering, one retry after journal + chain absence proof, and no retry if a channel exists or finalized failure evidence is missing. `recover-channel.mjs` unchanged; refund cap remains 0.17 FLOP. No further paid attempt has been launched with this change yet.
+
+Autopilot state is deliberately `blocked`, `failureClass=offer_nonce_race`, with a 15-minute retry backoff while this change is published. All five timers remain active.

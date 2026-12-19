@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, openLongSessionWithNonceRetry, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -300,4 +300,64 @@ test('LongSession does not hang when the preflight RPC has already idle-disconne
   });
   assert.equal(result.api, writeApi);
   assert.equal(state.api, writeApi);
+});
+
+test('LongSession excludes miner-signed offers whose nonce is already used on-chain', async () => {
+  const offers = [
+    { offer: { nonce: 71n }, minerSignature: new Uint8Array([1]) },
+    { offer: { nonce: 72n }, minerSignature: new Uint8Array([2]) },
+  ];
+  const checked = [];
+  const result = await filterUnusedSignedOffers(offers, {
+    runtime: { offerNonceUsed: async (miner, nonce) => { checked.push([miner, nonce]); return nonce === 71n; } },
+    miner: '5Miner',
+    matchesOffer: offer => offer.nonce >= 71n,
+  });
+  assert.deepEqual(checked, [['5Miner', 71n], ['5Miner', 72n]]);
+  assert.deepEqual(result, [offers[1]]);
+});
+
+test('LongSession retries one finalized OfferNonceUsed failure only after proving the channel was never created', async () => {
+  const channelId = `0x${'ab'.repeat(32)}`;
+  const entries = [];
+  let locked = false;
+  const journal = {
+    acquire: async () => { locked = true; },
+    state: () => ({ channels: [], entries }),
+    budgetDebit: () => 0n,
+    release: async () => { locked = false; },
+  };
+  const api = { query: { computeChannel: { channels: async id => { assert.equal(id, channelId); return { isSome: false }; } } } };
+  let attempts = 0;
+  const result = await openLongSessionWithNonceRetry({
+    journal, api, initialEntryCount: 0, maxRetries: 1,
+    open: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        entries.push({ kind: 'open', status: 'failed', channel: channelId, txHash: '0xfailed', reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '1161850947465000000' } });
+        locked = false; // LongSession.open releases its journal on initialization failure.
+        throw new Error('computeChannel.OfferNonceUsed');
+      }
+      locked = true;
+      return { id: 'opened-session' };
+    },
+  });
+  assert.equal(attempts, 2);
+  assert.equal(result.session.id, 'opened-session');
+  assert.equal(result.attempts, 2);
+  assert.deepEqual(result.failedOpenAttempts, [{ channel_id: channelId, tx_hash: '0xfailed', fee_flop: '1.161850947465', reason: 'computeChannel.OfferNonceUsed' }]);
+  assert.equal(locked, true, 'successful LongSession retains the journal lock');
+});
+
+test('LongSession never retries OfferNonceUsed when the channel exists or finalized failure evidence is absent', async () => {
+  const channelId = `0x${'cd'.repeat(32)}`;
+  const entries = [{ kind: 'open', status: 'failed', channel: channelId, reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '1' } }];
+  let attempts = 0;
+  const journal = { acquire: async () => {}, state: () => ({ channels: [], entries }), budgetDebit: () => 0n, release: async () => {} };
+  await assert.rejects(() => openLongSessionWithNonceRetry({
+    journal, api: { query: { computeChannel: { channels: async () => ({ isSome: true }) } } },
+    initialEntryCount: 0, maxRetries: 1,
+    open: async () => { attempts += 1; throw new Error('OfferNonceUsed'); },
+  }), /DISPATCH_FAILED: OfferNonceUsed but channel .* exists/);
+  assert.equal(attempts, 1);
 });

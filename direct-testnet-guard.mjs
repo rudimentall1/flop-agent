@@ -485,7 +485,9 @@ export function extractSubmittedMiner(output) {
 }
 
 export function isDefinitelyPreSubmitFailure(output) {
-  return typeof output === 'string' && (/PRE_SUBMIT:/i.test(output) || /opening escrow [0-9]+ would pass the lifetime budget/i.test(output));
+  if (typeof output !== 'string') return false;
+  if (/OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed|dispatchFailed/i.test(output)) return false;
+  return /PRE_SUBMIT:/i.test(output) || /opening escrow [0-9]+ would pass the lifetime budget/i.test(output);
 }
 
 export function chooseAffordableCandidate(candidates, caps) {

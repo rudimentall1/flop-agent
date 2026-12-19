@@ -81,6 +81,8 @@ test('capacity races retry within a minute and avoid the rejecting miner for a w
   assert.equal(directAutoProbeDecision({ ...race, failureClass: 'dispatch_rejected', lastAttemptAt: now - 6 * 60_000 }, now).run, true);
   const caps = { freeBalance: X('20'), escrow: X('5'), openFee: X('0.01'), maxOpenFee: X('0.2'), reserve: X('0.5'), dailySpent: 0n, dailyCap: X('40'), now };
   assert.equal(evaluateDirectAutoRun({ ...caps, state: { ...race, lastAttemptAt: now - 1000 } }).run, true);
+  const routeFoundAfterProbe = { status: 'blocked', failureClass: 'no_verified_route', lastAttemptAt: now - 6 * 60_000 };
+  assert.equal(evaluateDirectAutoRun({ ...caps, state: routeFoundAfterProbe }).run, true, 'a newly verified route must not be blocked by the generic 15-minute gate');
   const avoid = activeAvoidMiners({ A: now + 60_000, B: now - 1, C: 'x' }, now);
   assert.deepEqual(Object.keys(avoid), ['A']);
   assert.deepEqual([...parseAvoidMiners(' A, ,B ')], ['A', 'B']);

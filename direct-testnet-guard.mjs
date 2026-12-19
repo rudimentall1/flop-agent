@@ -666,7 +666,7 @@ export function evaluateDirectAutoRun({ freeBalance, escrow, openFee, maxOpenFee
   if (state && ['running', 'pending', 'manual_reconcile_required'].includes(state.status)) {
     return { run: false, reason: 'manual_reconciliation_required' };
   }
-  if (state?.status === 'blocked' && !['fee_window_missed', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
+  if (state?.status === 'blocked' && !['fee_window_missed', 'no_verified_route', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
     return { run: false, reason: 'blocked_backoff' };
   }
   if (openFee > maxOpenFee) return { run: false, reason: 'opening_fee_cap' };

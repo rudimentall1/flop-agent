@@ -21,6 +21,11 @@ export function recordMinerFailure(state, miner, status, now = Date.now(), detai
 
 
 const ENDPOINT_BASE_COOLDOWN_MS = 30 * 60_000;
+const PRELOCK_QUARANTINE_MS = 90 * 60_000;
+export const PRELOCK_NETWORK_WINDOW_MS = 60 * 60_000;
+export const PRELOCK_NETWORK_BACKOFF_MS = 90 * 60_000;
+const PRELOCK_NETWORK_THRESHOLD = 3;
+const PRELOCK_NETWORK_REASON = 'Pre-lock queue deadline exceeded before vLLM lock';
 
 function normalizeEndpointKey(endpoint) {
   try { return new URL(String(endpoint)).origin.toLowerCase(); }
@@ -50,6 +55,52 @@ export function isEndpointQuarantined(state, endpoint, now = Date.now()) {
   return Boolean(key) && Number(state?.endpoints?.[key]?.cooldownUntil ?? 0) > now;
 }
 
+function minerModelKey(miner, model) {
+  const m = String(miner ?? '').trim().toLowerCase();
+  const modelKey = String(model ?? '').trim().toLowerCase();
+  return m && modelKey ? `${m}::${modelKey}` : '';
+}
+
+export function isMinerModelQuarantined(state, miner, model, now = Date.now()) {
+  const key = minerModelKey(miner, model);
+  return Boolean(key) && Number(state?.minerModels?.[key]?.cooldownUntil ?? 0) > now;
+}
+
+export function recordPrelockTurnFailure(state, { endpoint, miner, model, now = Date.now(), detail = '' } = {}) {
+  const next = structuredClone(state ?? { version: 1, miners: {}, endpoints: {} });
+  next.version = 1;
+  next.endpoints ??= {};
+  next.minerModels ??= {};
+  const endpointKey = normalizeEndpointKey(endpoint);
+  const key = minerModelKey(miner, model);
+  const entry = { lastStatus: 500, lastFailureAt: now, cooldownUntil: now + PRELOCK_QUARANTINE_MS, reason: `${PRELOCK_NETWORK_REASON}${detail ? `: ${String(detail).slice(0, 240)}` : ''}` };
+  if (endpointKey) {
+    const previous = next.endpoints[endpointKey] ?? {};
+    next.endpoints[endpointKey] = { ...previous, ...entry, failureCount: Math.max(0, Number(previous.failureCount) || 0) + 1 };
+  }
+  if (key) {
+    const previous = next.minerModels[key] ?? {};
+    next.minerModels[key] = { ...previous, ...entry, failureCount: Math.max(0, Number(previous.failureCount) || 0) + 1, miner: String(miner), model: String(model) };
+  }
+  const previousNetwork = next.prelockNetwork ?? {};
+  const inWindow = Number(previousNetwork.windowStartedAt) > 0 && now - Number(previousNetwork.windowStartedAt) <= PRELOCK_NETWORK_WINDOW_MS;
+  const count = inWindow ? Math.max(0, Number(previousNetwork.count) || 0) + 1 : 1;
+  const windowStartedAt = inWindow ? Number(previousNetwork.windowStartedAt) : now;
+  const backoffUntil = count >= PRELOCK_NETWORK_THRESHOLD ? now + PRELOCK_NETWORK_BACKOFF_MS : Number(previousNetwork.backoffUntil) > now ? Number(previousNetwork.backoffUntil) : 0;
+  next.prelockNetwork = { count, windowStartedAt, lastFailureAt: now, backoffUntil, reason: count >= PRELOCK_NETWORK_THRESHOLD ? `network prelock HTTP 500 threshold reached (${count}/${PRELOCK_NETWORK_THRESHOLD})` : PRELOCK_NETWORK_REASON };
+  return { state: next, endpoint: endpointKey, minerModel: key, failureCount: count, backoffUntil, backoffActive: backoffUntil > now, cooldownUntil: now + PRELOCK_QUARANTINE_MS };
+}
+
+export function recordSuccessfulTurn(state, now = Date.now()) {
+  const next = structuredClone(state ?? { version: 1, miners: {}, endpoints: {} });
+  next.prelockNetwork = { count: 0, windowStartedAt: now, lastSuccessAt: now, backoffUntil: 0, reason: 'successful turn reset consecutive prelock failures' };
+  return next;
+}
+
+export function isPrelockNetworkBackoffActive(state, now = Date.now()) {
+  return Number(state?.prelockNetwork?.backoffUntil ?? 0) > now;
+}
+
 export function activeQuarantines(state, now = Date.now()) {
   const active = {};
   for (const [miner, entry] of Object.entries(state?.miners ?? {})) {
@@ -65,7 +116,7 @@ export function isMinerQuarantined(state, miner, now = Date.now()) {
 export function readMinerQuarantine(file = DEFAULT_QUARANTINE_FILE) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return parsed && typeof parsed === 'object' && parsed.miners && typeof parsed.miners === 'object' ? parsed : { version: 1, miners: {} };
+    return parsed && typeof parsed === 'object' && parsed.miners && typeof parsed.miners === 'object' ? { ...parsed, endpoints: parsed.endpoints ?? {}, minerModels: parsed.minerModels ?? {} } : { version: 1, miners: {}, endpoints: {}, minerModels: {} };
   } catch (error) {
     if (error.code === 'ENOENT') return { version: 1, miners: {} };
     throw error;

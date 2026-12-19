@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { isEndpointQuarantined, isMinerQuarantined, quarantineMiner, readMinerQuarantine, recordEndpointFailure, scorePoolCandidate } from './miner-pool.mjs';
+import { isEndpointQuarantined, isMinerQuarantined, isMinerModelQuarantined, isPrelockNetworkBackoffActive, quarantineMiner, readMinerQuarantine, recordEndpointFailure, scorePoolCandidate } from './miner-pool.mjs';
 import { assertPaidPreflight, estimateSettlementFee, hasConfirmedCooperativeHistory, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -601,10 +601,15 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     // The verification loop below advances to another miner on any stale offer, capacity,
     // nonce, proof, endpoint or live-queue failure.
     const quarantineState = readMinerQuarantine();
+    if (isPrelockNetworkBackoffActive(quarantineState)) {
+      const retryAt = Number(quarantineState.prelockNetwork.backoffUntil);
+      throw new Error(`PRE_SUBMIT: NETWORK_PRELOCK_BACKOFF until ${new Date(retryAt).toISOString()} (${quarantineState.prelockNetwork.reason}); no new open_tx submitted`);
+    }
     const routeCandidates = selectRoutableOffers(candidateRows, model, escrowCap, requiredOfferDurationSeconds, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE, { allowUnknownReliability: true, softReliability: true })
       .filter(candidate => !avoidMiners.has(candidate.offer.miner))
       .filter(candidate => !isMinerQuarantined(quarantineState, candidate.offer.miner))
       .filter(candidate => !isEndpointQuarantined(quarantineState, candidate.endpoint))
+      .filter(candidate => !isMinerModelQuarantined(quarantineState, candidate.offer.miner, model))
       .filter(candidate => Number(candidate.capacity_free_slots ?? 0) > 0)
       .filter(candidate => BigInt(candidate.offer.expiry) > minCandidateExpiry);
     const rankedRouteCandidates = routeCandidates.map(candidate => {

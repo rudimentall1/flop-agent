@@ -607,9 +607,13 @@ export function directAutoProbeDecision(state, now = Date.now()) {
   }
   if (state.status !== 'blocked') return { run: true, reason: 'eligible' };
   // A missed fee window submitted nothing; the next run should start watching again immediately.
-  if (state.failureClass === 'fee_window_missed') return { run: true, reason: 'fee_window_retry' };
-
   const lastAttemptAt = Number(state.lastAttemptAt ?? 0);
+  if (state.failureClass === 'fee_window_missed') return { run: true, reason: 'fee_window_retry' };
+  if (state.failureClass === 'network_prelock_backoff') {
+    const retryAt = lastAttemptAt + 90 * 60_000;
+    return { run: now >= retryAt, reason: now >= retryAt ? 'network_prelock_backoff_elapsed' : 'network_prelock_backoff', failureClass: state.failureClass, retryAfterMs: 90 * 60_000, retryAt };
+  }
+
   if (!Number.isFinite(lastAttemptAt) || lastAttemptAt <= 0) return { run: true, reason: 'missing_retry_timestamp' };
 
   if (isRpcUnavailableState(state)) {
@@ -696,6 +700,8 @@ const LEGACY_OPEN_CHANNEL_ALLOWLIST = new Set([
   '0x0af22b53dffe639b3a16b00a1d3aca6a9bc23768f05e6461fda3f70157f78e82',
   // expired_orphaned_prelock_500: operator-approved stale pre-lock channel; ignore for reconciliation gating only.
   '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61',
+  // expired_orphaned_prelock_500: local reconciliation bypass only; never close or refund.
+  '0xe416eba43caeb12f13b94f9b5c02e97652219a004fc301bb894a12abe1875838',
 ]);
 
 // Environment input is deliberately intersected with this immutable allowlist: operators
@@ -708,7 +714,8 @@ export function parseIgnoredOpenChannels(value = process.env.FLOP_IGNORE_OPEN_CH
   const expiredOrphaned = '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc';
   const expiredOrphanedPrelock500 = '0x0af22b53dffe639b3a16b00a1d3aca6a9bc23768f05e6461fda3f70157f78e82';
   const expiredOrphanedPrelock500Next = '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61';
-  return [...new Set([...configured, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next])];
+  const expiredOrphanedPrelock500Latest = '0xe416eba43caeb12f13b94f9b5c02e97652219a004fc301bb894a12abe1875838';
+  return [...new Set([...configured, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest])];
 }
 
 function channelIdentifier(channel) {

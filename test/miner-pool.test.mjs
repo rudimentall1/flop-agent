@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recordMinerFailure, activeQuarantines, isMinerQuarantined, scorePoolCandidate } from '../miner-pool.mjs';
+import { recordMinerFailure, activeQuarantines, isMinerQuarantined, isEndpointQuarantined, isMinerModelQuarantined, isPrelockNetworkBackoffActive, recordPrelockTurnFailure, recordSuccessfulTurn, scorePoolCandidate } from '../miner-pool.mjs';
 
 test('TTL quarantine records 400/500/503 with exponential cooldown and reason', () => {
   const state = {};
@@ -40,11 +40,22 @@ test('previously timed-out and refunded miner can be held in TTL quarantine with
   assert.match(result.reason, /timeout.*refund confirmed/);
 });
 
-test('endpoint failures enter an independent 30-minute quarantine', async () => {
-  const { recordEndpointFailure, isEndpointQuarantined } = await import('../miner-pool.mjs');
-  const first = recordEndpointFailure({}, 'https://m48.flopmesh.com', 500, 10_000, 'Pre-lock queue deadline exceeded before vLLM lock');
-  assert.equal(first.cooldownUntil, 10_000 + 30 * 60_000);
+test('prelock turn failures quarantine endpoint and miner/model for 90 minutes', () => {
+  const first = recordPrelockTurnFailure({}, { endpoint: 'https://m48.flopmesh.com', miner: 'miner-a', model: 'qwen/qwen3-4b', now: 10_000, detail: 'Pre-lock queue deadline exceeded before vLLM lock' });
+  assert.equal(first.cooldownUntil, 10_000 + 90 * 60_000);
   assert.equal(isEndpointQuarantined(first.state, 'https://m48.flopmesh.com', 10_001), true);
-  assert.equal(isEndpointQuarantined(first.state, 'https://m49.flopmesh.com', 10_001), false);
+  assert.equal(isMinerModelQuarantined(first.state, 'miner-a', 'qwen/qwen3-4b', 10_001), true);
+  assert.equal(isMinerModelQuarantined(first.state, 'miner-a', 'qwen/qwen3-1.7b', 10_001), false);
   assert.equal(isEndpointQuarantined(first.state, 'https://m48.flopmesh.com', first.cooldownUntil), false);
+});
+
+test('three consecutive prelock turn failures trigger network backoff; successful turn resets counter', () => {
+  let state = {};
+  for (let i = 0; i < 3; i += 1) state = recordPrelockTurnFailure(state, { endpoint: `https://m${48+i}.flopmesh.com`, miner: `miner-${i}`, model: 'qwen/qwen3-4b', now: 10_000 + i * 1000 }).state;
+  assert.equal(state.prelockNetwork.count, 3);
+  assert.equal(isPrelockNetworkBackoffActive(state, 12_001), true);
+  assert.equal(state.prelockNetwork.backoffUntil, 12_000 + 90 * 60_000);
+  const reset = recordSuccessfulTurn(state, 13_000);
+  assert.equal(reset.prelockNetwork.count, 0);
+  assert.equal(isPrelockNetworkBackoffActive(reset, 13_001), false);
 });

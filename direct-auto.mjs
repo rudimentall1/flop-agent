@@ -510,7 +510,7 @@ async function main() {
   const rpcRejected = !execution.timedOut && /submitAndWatchExtrinsic[^\n]*1010: Invalid Transaction/.test(output) &&
     canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0, IGNORED_OPEN_CHANNELS).ok;
   const knownPreSubmit = rpcRejected || isDefinitelyPreSubmitFailure(output) ||
-    /nothing was submitted|no channel was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers/i.test(output);
+    /nothing was submitted|no channel was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers|NETWORK_PRELOCK_BACKOFF/i.test(output);
   const feeWindowMissed = knownPreSubmit && /FEE_WINDOW_MISSED/.test(output);
   // A dispatch error (`STOP: computeChannel.<Error>`) means the open extrinsic was included but
   // failed: the chain reverts it, so no channel exists and only the fee was spent. Confirm that with
@@ -532,6 +532,7 @@ async function main() {
     submittedMiner,
     status: safeFailure ? 'blocked' : 'manual_reconcile_required',
     failureClass: feeWindowMissed ? 'fee_window_missed'
+      : /NETWORK_PRELOCK_BACKOFF/.test(output) ? 'network_prelock_backoff'
       : capacityRace ? 'capacity_race'
       : noChannelCreated ? 'dispatch_rejected'
       : rpcRejected ? 'rpc_rejected'

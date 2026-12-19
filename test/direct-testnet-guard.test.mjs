@@ -157,6 +157,9 @@ test('a missed fee window is retried immediately; other blocks keep their backof
   const missed = { status: 'blocked', failureClass: 'fee_window_missed', lastAttemptAt: now - 1000 };
   assert.equal(directAutoProbeDecision(missed, now).run, true);
   assert.equal(directAutoProbeDecision({ ...missed, failureClass: 'pre_submit_blocked' }, now).run, false);
+  const networkBackoff = directAutoProbeDecision({ ...missed, failureClass: 'network_prelock_backoff' }, now);
+  assert.equal(networkBackoff.run, false);
+  assert.equal(networkBackoff.retryAt, now - 1000 + 90 * 60_000);
   const caps = { freeBalance: X('20'), escrow: X('5'), openFee: X('0.5'), maxOpenFee: X('0.7'), reserve: X('0.5'), dailySpent: 0n, dailyCap: X('10.1'), now };
   assert.equal(evaluateDirectAutoRun({ ...caps, state: missed }).run, true);
   assert.equal(evaluateDirectAutoRun({ ...caps, state: { ...missed, failureClass: 'pre_submit_blocked' } }).reason, 'blocked_backoff');
@@ -169,6 +172,7 @@ test('auto-reconcile ignores only explicitly configured legacy channel IDs and r
   const expiredOrphaned = '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc';
   const expiredOrphanedPrelock500 = '0x0af22b53dffe639b3a16b00a1d3aca6a9bc23768f05e6461fda3f70157f78e82';
   const expiredOrphanedPrelock500Next = '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61';
+  const expiredOrphanedPrelock500Latest = '0xe416eba43caeb12f13b94f9b5c02e97652219a004fc301bb894a12abe1875838';
   const unknown = '0x' + 'a'.repeat(64);
   const now = 10_000_000_000;
   const old = { status: 'running', startedAt: now - 3_600_000 };
@@ -179,13 +183,15 @@ test('auto-reconcile ignores only explicitly configured legacy channel IDs and r
     { id: expiredOrphaned, status: 'Open' },
     { id: expiredOrphanedPrelock500, status: 'Open' },
     { id: expiredOrphanedPrelock500Next, status: 'Open' },
+    { id: expiredOrphanedPrelock500Latest, status: 'Open' },
   ];
-  assert.deepEqual(parseIgnoredOpenChannels(`${legacyA}, ${legacyB},${approvedOpen},${expiredOrphaned},${unknown}`), [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next]);
+  assert.deepEqual(parseIgnoredOpenChannels(`${legacyA}, ${legacyB},${approvedOpen},${expiredOrphaned},${unknown}`), [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest]);
   assert.ok(parseIgnoredOpenChannels().includes(expiredOrphaned), 'expired_orphaned channel is included even when systemd env omits it');
   assert.ok(parseIgnoredOpenChannels().includes(expiredOrphanedPrelock500), 'expired_orphaned_prelock_500 channel is always ignored for new-session gating');
   assert.ok(parseIgnoredOpenChannels().includes(expiredOrphanedPrelock500Next), 'second expired_orphaned_prelock_500 channel is always ignored for new-session gating');
+  assert.ok(parseIgnoredOpenChannels().includes(expiredOrphanedPrelock500Latest), 'latest expired_orphaned_prelock_500 channel is always ignored for new-session gating');
   assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, []).ok, false);
-  assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next]).ok, true);
+  assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest]).ok, true);
   assert.equal(canAutoReconcile(old, [...channels, { id: unknown, status: 'Open' }], now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned]).ok, false);
 });
 

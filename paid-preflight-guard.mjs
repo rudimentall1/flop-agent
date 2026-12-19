@@ -6,11 +6,11 @@ const SCALE = 10n ** 18n;
 const TX_RE = /^0x[0-9a-f]{64}$/i;
 
 export function paidGuardConfig(env = process.env) {
-  const feeMultiplierMax = parseFlopAmount(String(env.FLOP_MAX_FEE_MULTIPLIER ?? '1000000'));
+  const feeMultiplierMax = parseFlopAmount(String(env.FLOP_MAX_FEE_MULTIPLIER ?? '150'));
   const settleFee = parseFlopAmount(String(env.FLOP_ESTIMATED_SETTLE_FEE_FLOP ?? '2.15'));
   const buffer = parseFlopAmount(String(env.FLOP_MIN_FREE_BUFFER_FLOP ?? '3'));
   const reservedMin = parseFlopAmount(String(env.FLOP_MIN_RESERVED_FLOP ?? '1'));
-  const maxTestEscrow = parseFlopAmount(String(env.FLOP_MAX_TEST_ESCROW_FLOP ?? '3.2'));
+  const maxTestEscrow = parseFlopAmount(String(env.FLOP_MAX_TEST_ESCROW_FLOP ?? '20'));
   return { feeMultiplierMax, settleFee, buffer, reservedMin, maxTestEscrow };
 }
 

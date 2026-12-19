@@ -105,12 +105,6 @@ Official source correction: FLOP's Official Links page, last updated 2026-12-17,
 
 Validation after correction: `node --check` passed for both changed runtime modules; production `npm test` passed 123/123. No paid transaction was initiated by this code edit.
 
-
-## 2026-12-19 — LongSession limits restored
-
-The 5 FLOP daily cap, 2 FLOP session cap, 0.10 FLOP opening-fee ceiling and 10x multiplier were overly restrictive for the observed Testnet conditions and conflicted with the LongSession workflow. The active systemd policy and deployment templates now use 40 FLOP rolling 24-hour successful-inference spend, 20 FLOP maximum per channel, 1.5 FLOP maximum opening/transaction fee, 150 maximum fee multiplier, and a 3 FLOP free-balance reserve. The 1 FLOP on-chain reserved minimum remains separate. SOFT/HARD assurance, finalized positive unreserved capacity, exact signed-offer identity, endpoint proof, nonce checks and cooperative-settlement verification remain unchanged. Production and repository test suites passed 128/128. This policy change does not itself prove a paid session; count success only after finalized cooperative settlement and positive Agent Voucher delta.
-
-
 ## 2026-12-19 — Restore the proven direct executor; on-chain result and voucher-rule divergence
 
 This section supersedes earlier statements above that LongSession remained enabled, that paid inference required HARD-only assurance, and that no new paid session had succeeded.
@@ -159,7 +153,6 @@ This is a chain/runtime reward-rule change, not a routing or escrow failure. The
 - `recover-channel.mjs` and `flop-recover` remain untouched; refund cap remains 0.17 FLOP. No manual refund/recovery transaction was sent.
 - Do not resume 20-FLOP purchases solely on the assumption that the old +20 voucher issuance still applies. First establish the current runtime's voucher conversion and whether the resulting reward is worth the compute and opening-fee cost.
 
-
 ### 2026-12-19 — Voucher formula and retroactive-recount clarification
 
 The Dec 9 FLOP rule is `Agent vouchers = min(channel escrow, verified aggregate G_n × fixed price)`, and the announced change applies retroactively. Runtime `specVersion=1014057` first applied at block `1497059`; the old +20 sessions at blocks `1479790` and `1479941` were under `1014049`, before that upgrade. Their historical `assets.Issued` events really did mint 20 each at the time, but that is not the post-upgrade earning rate. A public protocol issue reported on Dec 17 that the pre-upgrade displayed balance had not yet been recalculated on-chain, so the current displayed total may still mix the old issuance regime with new mints; do not treat it as final entitlement.
@@ -167,3 +160,35 @@ The Dec 9 FLOP rule is `Agent vouchers = min(channel escrow, verified aggregate 
 At the post-upgrade agent rate of `2e-8` voucher units per G_n, this run's `17058 G_n` correctly produced `0.000341160000000001` vouchers. One voucher requires about 50,000,000 G_n; 20 require about 1,000,000,000 G_n. Larger escrow does not increase the mint once verified compute is below the escrow cap.
 
 Public issue `flop-labs/network#3904` reports that ordinary single-turn sessions mint very little (median 0.00124); its largest observed post-upgrade sample was 0.640821 vouchers for 102 turns / 32,041,067 G_n, and another Qwen3-14B sample with 17 turns reached 0.553428. The issue remains in triage with no maintainer guidance in the visible discussion. These are community observations, not a protocol guarantee. If voucher accumulation is pursued, the next engineering task is a bounded multi-turn, growing-context workflow with minimum justified escrow and reliable settlement—not increasing escrow on a one-turn request. No further paid session is authorized by this checkpoint while the reward economics are under review.
+
+## 2026-12-19 — 17-turn growing-context LongSession rebuild
+
+### What was wrong
+
+The previous `buildLongSessionMessages()` generated three largely independent prompts. It did not include prior assistant outputs in later requests, so the three paid turns did not form one accumulating task. The runner also looped exactly three times, accepted offers with only three turns, and estimated settlement fees for three turns. This did not match the observed higher-voucher multi-turn workloads.
+
+### New execution design
+
+- One paid channel/session executes a bounded 17-phase task: requirements, architecture, interfaces, routing, offer validation, capacity, growing-context lifecycle, escrow, failover, settlement, security, recovery, tests, rollout, audit, final synthesis.
+- Every request includes the original task, every previous assistant result in order, and one distinct next-phase instruction. The protocol accepts assistant history; tested against installed SDK 0.17.2.
+- A synthetic 17-turn final request with 16 previous 512-token-sized outputs encoded to 44,584 bytes, well below the SDK's 2 MiB turn-body ceiling.
+- Request IDs now include a per-run UUID. They remain stable for retries within that run but cannot replay a previous day's completed request from the persistent spend journal.
+- Target: 17 turns, 512 output tokens/turn, 45-second per-turn timeout. The sum of worst-case turn timeouts is 765 seconds; the minimum signed offer window is 900 seconds, leaving at least 135 seconds for turn overhead/finality. The maximum channel lock is 1,800 seconds.
+- Preflight and execution now agree: require signed offers with at least 17 turns, at least 900 seconds of duration, and no more than the 1,800-second lock. The old mismatch between the 600/1,200-second direct preflight and the LongSession lock is removed. Offers are filtered against the same min/max duration before they can be selected; mailbox refresh hints are checked again after selection.
+- SDK settlement fee estimation uses 17 turns, not 3.
+- Escrow remains a ceiling, not a target: signed minimum observed in read-only preflight was 0.45–0.46 FLOP; SDK starts from the signed minimum / first-turn tariff and tops up only as later turns require, bounded by 20 FLOP per channel and 40 FLOP rolling 24-hour miner-paid spend. Protected free reserve remains 3 FLOP. Opening fee cap 1.5 FLOP; multiplier cap 150.
+- Production systemd config now enables LongSession with `FLOP_LONG_SESSION_MAX_TURNS=17`, `FLOP_LONG_SESSION_MAX_TOKENS=512`, `FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS=45`. Model remains Qwen3-14B.
+
+### Legacy open-channel guard
+
+The explorer still reports 10 old open channels. Six additional channels were verified against local reports as zero-turn failures (`Pre-lock queue deadline exceeded before vLLM lock`), with zero miner payment and zero work: `0xea5b0f...`, `0xe7391f...`, `0xe416eb...`, `0xc8db15...`, `0x0af22b...`, `0x4f071a...`. They were added to the local-only `FLOP_IGNORE_OPEN_CHANNELS` allowlist alongside the four previously approved legacy IDs. This only lets the autopilot clear its stale local lock; it does not close, refund, settle or otherwise mutate any chain channel. `recover-channel.mjs` and the 0.17 FLOP refund cap remain unchanged.
+
+With all 10 explorer-open IDs allowlisted, `canAutoReconcile()` was tested and returns `operator_approved_orphan_only`. The current `manual_reconcile_required` state can now be cleared by the next autopilot run; no channel recovery transaction is part of this change.
+
+### Validation / current status
+
+- Production full suite: **135/135 passed**; core modules pass `node --check`.
+- SDK 0.17.2 validated the 17-turn final envelope with assistant history.
+- Read-only Qwen3-14B preflight confirmed the 17-turn workflow is discoverable, with a SOFT route, positive finalized capacity, verified endpoint proof, live `/session/offer`, and a signed offer advertising 1,024 turns. No transaction was submitted during preflight.
+- No new paid 17-turn session has been run yet. Do not mark the new workflow successful until a full 17-turn run (or an explicitly explained safe early stop) reaches Closed cooperative settlement with positive miner payment, positive aggregate G_n, and matching finalized voucher issuance.
+- All five timers remain active. No unrelated service or project was changed.

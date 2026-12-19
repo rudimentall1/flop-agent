@@ -1,18 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
-test('long-session workflow makes every required turn a standalone useful inference', () => {
-  const prompt = 'Research the requested topic.';
-  const first = buildLongSessionMessages(prompt, [], 1);
-  const second = buildLongSessionMessages(prompt, ['Initial analysis'], 2);
-  const third = buildLongSessionMessages(prompt, ['Initial analysis', 'Audit notes'], 3);
-  assert.deepEqual([first.length, second.length, third.length], [2, 3, 3]);
-  assert.equal(second.at(-1).role, 'user');
-  assert.doesNotMatch(second.map(message => message.role).join(','), /assistant/);
-  assert.match(second.at(-1).content, /independently/i);
-  assert.match(third.at(-1).content, /rigorous final/i);
+test('long-session workflow carries previous assistant output into the next turn', () => {
+  const first = buildLongSessionMessages('Research the requested topic.', [], 1, 17);
+  const second = buildLongSessionMessages('Research the requested topic.', ['Initial analysis'], 2, 17);
+  assert.deepEqual(first.map(message => message.role), ['system', 'user', 'user']);
+  assert.deepEqual(second.map(message => message.role), ['system', 'user', 'user', 'assistant', 'user']);
+  assert.equal(second.at(-2).content, 'Initial analysis');
+  assert.match(second.at(-1).content, /phase 2 of 17/i);
 });
 
 test('settlement aggregation requires every used channel to be closed and have a cooperative receipt', () => {
@@ -92,7 +89,7 @@ test('acquires the payer spend-journal lock before reading state or budget debit
 
 
 test('bare open is accepted only when pinned to the preflight-signed miner, model and enclave within the lock window', () => {
-  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 900);
+  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 1800);
   const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
   const modelHash = bytes(1), measuredRoot = bytes(2), decodePolicyHash = bytes(3), enclaveKey = bytes(4), agentKey = bytes(5);
   const miner = '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC';
@@ -107,6 +104,7 @@ test('bare open is accepted only when pinned to the preflight-signed miner, mode
     { max_turns: 3, max_duration: 900n, reattest_every: 1 }, 410000000000000000n, 123456n, 'Standard'];
   const accepted = assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
   assert.equal(accepted.escrow, 410000000000000000n);
+  assert.throws(() => assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 7), { max_turns: 16, max_duration: 900n, reattest_every: 1 }, ...args.slice(8)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 17 }), /17-turn/);
   const refreshedBareArgs = [...args.slice(0, 9), 987654321n, args[10]];
   assert.equal(assertBareOpenMatchesVerifiedRoute({ args: refreshedBareArgs, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n }).nonce, '987654321');
   assert.equal(assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 9), 777n, args[10]], state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n }).nonce, '777');
@@ -128,11 +126,12 @@ test('accepts a fresh miner-signed offer only when its miner, model and enclave 
     report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { nonce: '777', enclave_matches_v2_proof: true } },
   };
   const freshOffer = { miner: minerBytes, model_hash: modelHash, precision: 16, enclave_key: enclaveKey,
-    sla: { max_turns: 1024, max_duration: 600n, reattest_every: 1 }, nonce: 999n, minEscrow: 400000000000000000n, forward: null };
+    sla: { max_turns: 1024, max_duration: 1200n, reattest_every: 1 }, nonce: 999n, minEscrow: 400000000000000000n, forward: null };
   const args = [freshOffer, signature, measuredRoot, decodePolicyHash, agentKey, 410000000000000000n, signature, 'Standard'];
   const accepted = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
   assert.equal(accepted.nonce, '999', 'fresh signed offer nonce may differ from the listing nonce');
   assert.equal(accepted.escrow, 410000000000000000n);
+  assert.throws(() => assertOfferOpenMatchesVerifiedRoute({ args: [{ ...freshOffer, sla: { ...freshOffer.sla, max_turns: 16 } }, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 17 }), /17-turn workflow/);
   assert.throws(() => assertOfferOpenMatchesVerifiedRoute({ args: [{ ...freshOffer, enclave_key: bytes(9) }, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n }), /enclave key/);
 });
 
@@ -159,13 +158,14 @@ test('reuses the preflight-fetched signed offer only while its identity, expiry,
     selectedOffer: { offer: { enclaveKey } },
     report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { enclave_matches_v2_proof: true } } };
   const signedOffer = { offer: { miner: minerBytes, modelHash, precision: 16, enclaveKey, maxTurns: 3,
-    maxDuration: 120n, expiry: 1000n, minEscrow: 10n, nonce: 900n } };
-  const base = { signedOffer, state, finalizedBlock: 900n, nonceUsed: false, blockMs: 5000n, maxEscrow: 100n };
+    maxDuration: 240n, expiry: 1000n, minEscrow: 10n, nonce: 900n } };
+  const base = { signedOffer, state, finalizedBlock: 900n, nonceUsed: false, blockMs: 5000n, maxEscrow: 100n, minTurns: 3 };
   assert.equal(prefetchedOfferCanBeReused(base), true);
   assert.equal(prefetchedOfferCanBeReused({ ...base, nonceUsed: true }), false);
   assert.equal(prefetchedOfferCanBeReused({ ...base, finalizedBlock: 996n }), false);
   assert.equal(prefetchedOfferCanBeReused({ ...base, maxEscrow: 5n }), false);
   assert.equal(prefetchedOfferCanBeReused({ ...base, signedOffer: { offer: { ...signedOffer.offer, maxTurns: 2 } } }), false);
+  assert.equal(prefetchedOfferCanBeReused({ ...base, minTurns: 17 }), false, 'a 3-turn offer cannot be reused for a 17-turn run');
 });
 
 
@@ -175,4 +175,51 @@ test('temperature fallback is limited to explicit decode-policy or temperature r
   assert.equal(isDecodeTempError(new Error('HTTP 400: temperature 0.1 conflicts with the pinned decode policy (serves 0.7)')), true);
   assert.equal(isDecodeTempError(new Error('invalid or unsupported temperature value')), true);
   assert.equal(isDecodeTempError(new Error('decode policy mismatch for temperature')), true);
+});
+
+test('17-turn workflow carries every prior assistant result forward and adds one distinct useful phase per turn', () => {
+  const prompt = 'Design a reliable autonomous inference marketplace';
+  const outputs = [];
+  let previousLength = 0;
+  for (let step = 1; step <= 17; step += 1) {
+    const messages = buildLongSessionMessages(prompt, outputs, step, 17);
+    assert.equal(messages[0].role, 'system');
+    assert.equal(messages[1].role, 'user');
+    assert.equal(messages[1].content, prompt);
+    assert.ok(messages.length > previousLength || step === 1);
+    assert.equal(messages.filter(message => message.role === 'assistant').length, step - 1);
+    for (let i = 0; i < outputs.length; i += 1) assert.ok(messages.some(message => message.role === 'assistant' && message.content === outputs[i]));
+    assert.match(messages.at(-1).content, new RegExp(`phase ${step} of 17`, 'i'));
+    outputs.push(`verified result from turn ${step}`);
+    previousLength = messages.length;
+  }
+  assert.equal(outputs.length, 17);
+});
+
+test('multi-turn workflow rejects missing or empty prior assistant results instead of fabricating context', () => {
+  assert.throws(() => buildLongSessionMessages('task', [''], 2, 17), /non-empty/);
+  assert.throws(() => buildLongSessionMessages('task', [], 2, 17), /history/);
+  assert.throws(() => buildLongSessionMessages('task', [], 18, 17), /step/);
+});
+
+
+test('17-turn plan fits inside the 1800-second channel lock and 900-second minimum offer window and rejects unsafe timeout combinations', () => {
+  assert.equal(LONG_SESSION_TARGET_TURNS, 17);
+  assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 45);
+  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 1800);
+  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 900);
+  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 45 });
+  assert.throws(() => validateLongSessionPlan({ maxTurns: 18 }), /between 3 and 17/);
+  assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 45 }).turnTimeoutSeconds, 45);
+  assert.throws(() => validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 60 }), /leave at least 120 seconds/);
+});
+
+
+test('request IDs are unique per session run but stable for replay within the same run', () => {
+  const taskHash = 'ab'.repeat(32);
+  const runA = '12345678-1234-4234-8234-123456789abc';
+  const runB = '22345678-1234-4234-8234-123456789abc';
+  assert.equal(longSessionRequestId(taskHash, runA, 4), longSessionRequestId(taskHash, runA, 4));
+  assert.notEqual(longSessionRequestId(taskHash, runA, 4), longSessionRequestId(taskHash, runB, 4));
+  assert.throws(() => longSessionRequestId(taskHash, runA, 18), /identity/);
 });

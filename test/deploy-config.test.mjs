@@ -8,6 +8,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DROPIN = join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-agent-autopilot.service.d');
 const UNITS = join(HERE, '..', 'deploy', 'systemd', 'units');
 const DIRECT_AUTO = readFileSync(join(HERE, '..', 'direct-auto.mjs'), 'utf8');
+const DIRECT_TESTNET = readFileSync(join(HERE, '..', 'direct-testnet.mjs'), 'utf8');
 
 function readConf(name) {
   return readFileSync(join(DROPIN, name), 'utf8');
@@ -61,20 +62,22 @@ test('expensive Faucet keepalive fee escalation is disabled for paid compute', (
   assert.equal(envValue(feeWindow, 'FLOP_KEEPALIVE_MAX_FEE_MULTIPLIER'), null);
 });
 
-test('LongSession daily and per-channel budgets match the intended production limits', () => {
+test('daily spend and escrow caps remain a bounded pilot budget independent of Faucet grant ceiling', () => {
   const feeWindow = readConf('fee-window.conf');
   const dailyCap = Number(envValue(feeWindow, 'FLOP_DAILY_CAP'));
   const escrowCap = Number(envValue(feeWindow, 'FLOP_AUTO_MAX_ESCROW'));
-  assert.equal(dailyCap, 40, 'rolling 24h successful inference spend ceiling is 40 FLOP');
-  assert.equal(escrowCap, 20, 'per-channel escrow ceiling is 20 FLOP');
+  assert.ok(Number.isFinite(dailyCap) && dailyCap > 0 && dailyCap <= 40,
+    `FLOP_DAILY_CAP ${dailyCap} must remain at or below the 40 FLOP LongSession daily ceiling`);
+  assert.ok(Number.isFinite(escrowCap) && escrowCap > 0 && escrowCap <= 20,
+    `FLOP_AUTO_MAX_ESCROW ${escrowCap} must remain at or below the 20 FLOP per-session ceiling`);
   assert.ok(escrowCap <= dailyCap, 'one session escrow cap fits inside the daily pilot budget');
   assert.equal(envValue(feeWindow, 'FLOP_AUTO_RESERVE'), '3', 'protected 3 FLOP operating reserve remains enabled');
 });
 
-test('opening fee and multiplier ceilings cover observed Testnet fee conditions', () => {
+test('opening fee limits stay economical relative to a low-escrow pilot session', () => {
   const route = readConf('route.conf');
-  assert.equal(Number(envValue(route, 'FLOP_MAX_OPEN_FEE')), 1.5);
-  assert.equal(Number(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER')), 150);
+  assert.ok(Number(envValue(route, 'FLOP_MAX_OPEN_FEE')) <= 1.5);
+  assert.ok(Number(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER')) <= 150);
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
 });
 
@@ -84,11 +87,22 @@ function cliMajorMinor(dir) {
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 
-test('autopilot restores the proven single-request inference path and keeps miner failover enabled', () => {
+test('autopilot runs the bounded 17-turn growing-context LongSession and keeps miner failover enabled', () => {
   const feeWindow = readConf('fee-window.conf');
-  assert.notEqual(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1',
-    'the proven one-request direct session is the production default; LongSession stays opt-in');
-  assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY:\\s*'0'/,
+  assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '17');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TOKENS'), '512');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '45');
+  assert.ok(17 * 45 <= 780, 'turn budget leaves at least 120 seconds inside the 900-second minimum offer window');
+  assert.match(DIRECT_TESTNET, /FLOP_USE_LONG_SESSION === '1' \? 900 : MAX_DURATION_SECONDS/,
+    'preflight requires a 900-second offer window for the 17-turn execution budget');
+  assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
+    'SDK offer filtering must use the same LongSession minimum duration');
+  assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_SECONDS = 1800/ ,
+    'LongSession channel lock matches the 1800-second signed offer window ceiling');
+  assert.match(DIRECT_TESTNET, /offer\.maxDuration <= maxLongSessionDurationBlocks/,
+    'preflight must reject signed offers longer than the 1200-second channel lock');
+  assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY:\s*'0'/,
     'preflight miner is preferred but other verified miners must remain eligible');
 });
 

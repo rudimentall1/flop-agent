@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { recordPrelockTurnFailure, recordSuccessfulTurn, readMinerQuarantine, writeMinerQuarantine } from './miner-pool.mjs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   assessMinerCapacity,
   formatFlopAmount,
@@ -21,7 +21,30 @@ const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd
 const VOUCHER_ASSET = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 
-export const LONG_SESSION_MAX_LOCK_SECONDS = 900;
+export const LONG_SESSION_MAX_LOCK_SECONDS = 1800;
+export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 900;
+export const LONG_SESSION_TARGET_TURNS = 17;
+export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 45;
+
+const LONG_SESSION_PHASES = [
+  'Extract the deliverable, success criteria, constraints, assumptions and unresolved questions. Produce a concrete work plan.',
+  'Turn the plan into explicit requirements and acceptance criteria. Separate facts, assumptions and items requiring verification.',
+  'Design the end-to-end architecture and explain the responsibilities and boundaries of each component.',
+  'Specify the data model, message formats, state transitions and interfaces needed to implement the design.',
+  'Detail the request-routing algorithm, candidate filtering, ranking and deterministic route selection.',
+  'Specify signed-offer validation, miner identity, model identity, enclave proof and replay/nonce protections.',
+  'Analyze calibration, capacity reservations, concurrency and how to reject stale or exhausted capacity before spending.',
+  'Design the multi-turn execution lifecycle: growing conversation history, idempotency, turn limits and context management.',
+  'Build the escrow and fee policy. Distinguish minimum required escrow, per-channel ceiling, top-ups, daily spend and protected reserve.',
+  'Analyze miner failures, slow responses, queue contention, endpoint changes and safe failover without double-paying.',
+  'Specify cooperative close, finalized settlement verification, miner payment, aggregate G_n and voucher accounting.',
+  'Develop security and abuse controls, including prompt injection boundaries, signed evidence, privacy and spending authority.',
+  'Create a failure-mode and recovery matrix covering ambiguous transactions, RPC loss, open channels and timeout refunds.',
+  'Define measurable tests, load scenarios, acceptance thresholds and evidence required before enabling production spend.',
+  'Produce the operational rollout, monitoring, alerts, checkpoints and rollback procedure.',
+  'Audit the accumulated design for contradictions, missing cases, unjustified costs and assumptions unsupported by evidence.',
+  'Deliver the final integrated solution. Reconcile all prior work, resolve contradictions and state remaining uncertainties explicitly.',
+];
 
 export function isDecodeTempError(err) {
   const parsed = parseDecodePolicy400(err);
@@ -86,9 +109,9 @@ export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 3 } = {}
     && !offer.forward;
 }
 
-export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = 600, maxLockSeconds = LONG_SESSION_MAX_LOCK_SECONDS, maxEscrow }) {
+export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, maxLockSeconds = LONG_SESSION_MAX_LOCK_SECONDS, maxEscrow, minTurns = 3 }) {
   const offer = signedOffer?.offer;
-  if (!matchesVerifiedOfferIdentity(offer, state, { minTurns: 3 }) || nonceUsed === true) return false;
+  if (!matchesVerifiedOfferIdentity(offer, state, { minTurns }) || nonceUsed === true) return false;
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) return false;
   const minWindowBlocks = (BigInt(minWindowSeconds) * 1000n + blockMs - 1n) / blockMs;
   const maxLockBlocks = BigInt(maxLockSeconds) * 1000n / blockMs;
@@ -98,7 +121,7 @@ export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock,
     && BigInt(String(offer.minEscrow ?? 0)) <= BigInt(maxEscrow);
 }
 
-export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow }) {
+export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3 }) {
   const [offer, minerSignature, measuredRoot, decodePolicyHash, agentKey, escrowRaw, agentSignature] = args ?? [];
   const pinned = state?.selectedOffer?.offer;
   const identity = state?.identity;
@@ -125,8 +148,8 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
   const nonce = String(offer.nonce ?? '');
   if (!/^\d+$/.test(nonce)) throw new Error('miner-signed offer nonce is invalid');
   const sla = offer.sla ?? {};
-  if (Number(sla.max_turns ?? sla.maxTurns ?? 0) < 3 || !Number.isSafeInteger(Number(sla.max_turns ?? sla.maxTurns)) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) < 600n || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || Number(sla.reattest_every ?? sla.reattestEvery ?? 0) <= 0) {
-    throw new Error('miner-signed offer SLA cannot support the verified three-turn workflow');
+  if (Number(sla.max_turns ?? sla.maxTurns ?? 0) < minTurns || !Number.isSafeInteger(Number(sla.max_turns ?? sla.maxTurns)) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) < BigInt(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || Number(sla.reattest_every ?? sla.reattestEvery ?? 0) <= 0) {
+    throw new Error(`miner-signed offer SLA cannot support the verified ${minTurns}-turn workflow`);
   }
   if (offer.forward) throw new Error('forward offers are not accepted for this paid inference route');
   if (!minerSignature || asHex(minerSignature).length !== 130 || !agentKey || asHex(agentKey).length !== 66 || !agentSignature || asHex(agentSignature).length !== 130) {
@@ -139,7 +162,7 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
   return { escrow, nonce, enclaveKey: asHex(offerEnclaveKey) };
 }
 
-export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow }) {
+export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3 }) {
   const [miner, modelHash, measuredRoot, decodePolicyHash, precision, enclaveKey, agentKey, sla, escrowRaw, nonce] = args ?? [];
   const offer = state?.selectedOffer?.offer;
   const identity = state?.identity;
@@ -171,28 +194,52 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
   const maxTurns = Number(sla?.max_turns ?? sla?.maxTurns ?? 0);
   const maxDuration = BigInt(String(sla?.max_duration ?? sla?.maxDuration ?? 0));
   const reattestEvery = Number(sla?.reattest_every ?? sla?.reattestEvery ?? 0);
-  if (maxTurns < 3 || maxDuration < 600n || maxDuration > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || reattestEvery !== 1) throw new Error('bare open SLA does not match the verified three-turn/600-second session plan');
+  if (maxTurns < minTurns || maxDuration < BigInt(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS) || maxDuration > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/900-second minimum offer window`);
   const escrow = BigInt(String(escrowRaw));
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
   if (!/^\d+$/.test(String(nonce))) throw new Error('bare open channel nonce is invalid');
   return { escrow, nonce: String(nonce), enclaveKey: asHex(enclaveKey) };
 }
 
-export function buildLongSessionMessages(prompt, priorOutputs, step) {
+export function buildLongSessionMessages(prompt, priorOutputs, step, maxTurns = LONG_SESSION_TARGET_TURNS) {
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('task prompt is required');
-  if (!Array.isArray(priorOutputs) || !Number.isInteger(step) || step < 1 || step > 3 || priorOutputs.length !== step - 1) {
-    throw new Error('long-session step history is invalid');
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > LONG_SESSION_PHASES.length ||
+      !Array.isArray(priorOutputs) || !Number.isInteger(step) || step < 1 || step > maxTurns || priorOutputs.length !== step - 1) {
+    throw new Error('long-session step history or turn plan is invalid');
+  }
+  if (priorOutputs.some(output => typeof output !== 'string' || output.trim().length === 0)) {
+    throw new Error('long-session prior assistant outputs must be non-empty');
   }
   const messages = [
-    { role: 'system', content: 'You are an execution agent. Complete the user task accurately. Do not invent evidence or reveal private reasoning. Return only useful results.' },
+    { role: 'system', content: 'You are an execution agent working through one paid multi-turn task. Treat earlier assistant messages as your verified working record. Every turn must add a distinct, useful increment; do not restart, pad, repeat or fabricate research. Preserve concrete facts, decisions and unresolved questions. Do not reveal private reasoning. Mark uncertainty explicitly.' },
     { role: 'user', content: prompt },
+    { role: 'user', content: `PHASE 1 OF ${maxTurns}: ${LONG_SESSION_PHASES[0]} Build directly on the task. Do not repeat it; add the next deliverable and retain decisions that remain valid.` },
   ];
-  // A miner may legitimately return an empty continuation after a completed answer.
-  // Each required LongSession turn must therefore be a standalone useful inference,
-  // rather than a continuation that can settle with one stop token.
-  if (step === 2) messages.push({ role: 'user', content: 'Independently solve the same task with a different concrete approach. Include actionable detail and check assumptions. Do not refer to an earlier answer.' });
-  if (step === 3) messages.push({ role: 'user', content: 'Independently produce a rigorous final deliverable for the same task. Include concrete steps, edge cases, and verification criteria. Do not refer to an earlier answer.' });
+  for (let index = 0; index < priorOutputs.length; index += 1) {
+    messages.push({ role: 'assistant', content: priorOutputs[index] });
+    messages.push({ role: 'user', content: `PHASE ${index + 2} OF ${maxTurns}: ${LONG_SESSION_PHASES[index + 1]} Build directly on the preceding work. Do not repeat it; add the next deliverable and retain decisions that remain valid.` });
+  }
   return messages;
+}
+
+export function longSessionRequestId(taskHash, runId, step) {
+  if (!/^[0-9a-f]{64}$/i.test(String(taskHash)) || typeof runId !== 'string' || !/^[0-9a-f-]{36}$/i.test(runId) || !Number.isSafeInteger(step) || step < 1 || step > LONG_SESSION_TARGET_TURNS) {
+    throw new Error('LongSession request identity is invalid');
+  }
+  return `flop-${taskHash}-${runId}-step-${step}`;
+}
+
+export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 512, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS } = {}) {
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > LONG_SESSION_PHASES.length) {
+    throw new Error(`LongSession maxTurns must be between 3 and ${LONG_SESSION_PHASES.length}`);
+  }
+  if (!Number.isSafeInteger(maxTokens) || maxTokens < 64 || maxTokens > 1024) {
+    throw new Error('LongSession maxTokens must be between 64 and 1024');
+  }
+  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 60 || maxTurns * turnTimeoutSeconds > 780) {
+    throw new Error('LongSession turn timeout must be 15-60 seconds and leave at least 120 seconds inside the 900-second minimum offer window');
+  }
+  return { maxTurns, maxTokens, turnTimeoutSeconds };
 }
 
 export function aggregateLongSessionSettlements(records, capturedSettlements) {
@@ -289,8 +336,9 @@ function captureSettledResponse(fetchImpl, captured, { endpoint, miner, model })
 export async function runLongSessionTask({
   state, ask, model, sdk, maxFeeMultiplierRaw, dailyCapRaw,
   reportDir = '/opt/flop-agent/reports', journalRoot = '/root/.flop/long-session-journals',
-  maxTurns = 3, maxTokens = 512, turnTimeoutSeconds = 300, fetchImpl = fetch,
+  maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 512, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS, fetchImpl = fetch,
 }) {
+  ({ maxTurns, maxTokens, turnTimeoutSeconds } = validateLongSessionPlan({ maxTurns, maxTokens, turnTimeoutSeconds }));
   if (!state?.api || !state?.pair || !state?.identity || !state?.miner || !state?.endpoint) {
     throw new Error('long session requires a fully verified direct Testnet route');
   }
@@ -334,17 +382,17 @@ export async function runLongSessionTask({
   const runtime = await computeChannel.createLongSessionRuntime(runtimeConfig);
   const preflightOfferNonce = String(state.report?.selected_offer?.nonce ?? '');
   const preflightOfferTurns = Number(state.report?.selected_offer?.max_turns ?? 0);
-  if (!/^\d+$/.test(preflightOfferNonce) || !Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < 3) {
-    throw new Error('preflight-verified route does not support the required three-turn workflow');
+  if (!/^\d+$/.test(preflightOfferNonce) || !Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < maxTurns) {
+    throw new Error(`preflight-verified route does not support the required ${maxTurns}-turn workflow`);
   }
-  const verifiedOfferFilter = ({ offer }) => matchesVerifiedOfferIdentity(offer, state, { minTurns: 3 });
+  const verifiedOfferFilter = ({ offer }) => matchesVerifiedOfferIdentity(offer, state, { minTurns: maxTurns });
   const unfilteredOffers = runtime.offers.bind(runtime);
   runtime.offers = async identity => (await unfilteredOffers(identity)).filter(verifiedOfferFilter);
   if (typeof runtime.requestOffer === 'function') {
     const requestFreshOffer = runtime.requestOffer.bind(runtime);
     runtime.requestOffer = async (...args) => {
       const prefetched = normalizeMailboxSignedOffer(state.liveOfferProbe?.offer);
-      if (prefetched && matchesVerifiedOfferIdentity(prefetched.offer, state, { minTurns: 3 })) {
+      if (prefetched && matchesVerifiedOfferIdentity(prefetched.offer, state, { minTurns: maxTurns })) {
         let signatureValid = false;
         try {
           const message = sessionOfferMessage(api.genesisHash.toU8a(), prefetched.offer);
@@ -353,7 +401,7 @@ export async function runLongSessionTask({
         if (signatureValid) {
           const block = await runtime.finalizedBlock();
           const used = await runtime.offerNonceUsed(state.miner, prefetched.offer.nonce);
-          if (prefetchedOfferCanBeReused({ signedOffer: prefetched, state, finalizedBlock: block, nonceUsed: used, blockMs: runtime.blockMs, maxEscrow: ask.escrow })) {
+          if (prefetchedOfferCanBeReused({ signedOffer: prefetched, state, finalizedBlock: block, nonceUsed: used, blockMs: runtime.blockMs, maxEscrow: ask.escrow, minTurns: maxTurns })) {
             return [prefetched];
           }
         }
@@ -382,14 +430,14 @@ export async function runLongSessionTask({
     if (pallet !== 'computeChannel') throw new Error(`PRE_SUBMIT: long-session refused unexpected spend pallet ${pallet}`);
     try {
     if (method === 'openChannelWithOffer' || method === 'openChannelWithProfiledOffer') {
-      const verified = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow });
+      const verified = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns });
       const used = await api.query.computeChannel.usedOfferNonces(state.miner, verified.nonce);
       if (used.isSome) throw new Error('miner-signed offer nonce was already used on-chain');
       const capacity = await state.readMinerCapacity(api, state.miner);
       const capacityCheck = assessMinerCapacity(capacity);
       if (!capacityCheck.eligible) throw new Error(`long-session miner no longer has verified capacity: ${capacityCheck.reason}`);
     } else if (method === 'openChannel') {
-      assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow });
+      assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns });
       const capacity = await state.readMinerCapacity(api, state.miner);
       const capacityCheck = assessMinerCapacity(capacity);
       if (!capacityCheck.eligible) throw new Error(`long-session bare-open miner no longer has verified capacity: ${capacityCheck.reason}`);
@@ -419,7 +467,7 @@ export async function runLongSessionTask({
       freeBalance: parseFlopAmount(state.report.free_balance_flop),
       reservedBalance: parseFlopAmount(state.report.reserved_balance_flop),
       openFee: fee, feeMultiplierRaw: multiplier,
-      settleFeeEstimate: await estimateSettlementFee({ api, pair: state.pair, turnCount: 3, fallbackFee: paidGuardConfig().settleFee }),
+      settleFeeEstimate: await estimateSettlementFee({ api, pair: state.pair, turnCount: maxTurns, fallbackFee: paidGuardConfig().settleFee }),
       allowHistoryBypassForMiner: process.env.FLOP_ALLOW_UNVERIFIED_HISTORY_MINER ?? null,
     });
     return originalPrepare(pallet, method, args, ...rest);
@@ -437,7 +485,7 @@ export async function runLongSessionTask({
 
   longSession = await computeChannel.LongSession.open({
     api, submitter, journal, miner: state.miner, endpoint: state.endpoint, indexerUrl: state.indexerUrl,
-    fetchImpl: trackedFetch, modelIdentity, windowSeconds: 900, minOfferWindowSeconds: 600,
+    fetchImpl: trackedFetch, modelIdentity, windowSeconds: LONG_SESSION_MAX_LOCK_SECONDS, minOfferWindowSeconds: LONG_SESSION_MIN_OFFER_WINDOW_SECONDS,
     maxLockSeconds: LONG_SESSION_MAX_LOCK_SECONDS, maxChannelPlanck: ask.escrow, minChannelPlanck,
     enclaveKey: state.selectedOffer?.offer?.enclaveKey,
     topUpPlanck: 'required', budgetPlanck, maxFeeMultiplierRaw, maxTurns,
@@ -451,6 +499,7 @@ export async function runLongSessionTask({
   }
 
   const taskHash = createHash('sha256').update(`${model}\n${ask.prompt}`).digest('hex');
+  const sessionRunId = randomUUID();
   const outputs = [];
   const turns = [];
   let closeReport = null;
@@ -487,10 +536,10 @@ let preferredTemperature = tempCandidates[0] ?? 0.7;
 
 
 try {
-for (let step = 1; step <= 3; step += 1) {
-  const messages = buildLongSessionMessages(ask.prompt, outputs, step);
+for (let step = 1; step <= maxTurns; step += 1) {
+  const messages = buildLongSessionMessages(ask.prompt, outputs, step, maxTurns);
   const seed = Number.parseInt(taskHash.slice((step - 1) * 8, step * 8), 16) & 0x7fffffff;
-  const requestId = `flop-${taskHash}-step-${step}`;
+  const requestId = longSessionRequestId(taskHash, sessionRunId, step);
   let queue = [preferredTemperature, ...tempCandidates.filter(value => value !== preferredTemperature)];
   let result = null;
   let lastErr = null;
@@ -524,6 +573,7 @@ for (let step = 1; step <= 3; step += 1) {
 
   const outputBytes = computeChannel.decodeTextTurnOutput(result.receipt.output);
   const output = new TextDecoder().decode(outputBytes);
+  if (!output.trim()) throw new Error(`LongSession turn ${step} returned an empty assistant result`);
   outputs.push(output);
   turns.push({
     step, request_id: requestId, channel_id: result.channelId, replayed: result.replayed,
@@ -566,7 +616,7 @@ executionError = error;
   };
   const settled = settlementIsConfirmed(channelState, settlement);
   const report = {
-    completed_at: new Date().toISOString(), network: 'FLOP Testnet', miner: state.miner,
+    completed_at: new Date().toISOString(), session_run_id: sessionRunId, network: 'FLOP Testnet', miner: state.miner,
     endpoint: state.endpoint, model, workflow: 'long-session-plan-review-final',
     channel_id: verifiedRecords.at(-1)?.channel ?? null,
     channel_ids: verifiedRecords.map(record => record.channel),

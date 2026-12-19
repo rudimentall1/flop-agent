@@ -181,13 +181,13 @@ export function settlementIsConfirmed(channelState, settlement) {
   }
 }
 
-export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled) {
+export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 3) {
   const nonce = String(mailboxRow?.offer?.nonce ?? '');
   const sdkSelected = (Array.isArray(sdkEligibleOffers) ? sdkEligibleOffers : [])
-    .find(item => String(item?.offer?.nonce ?? '') === nonce);
+    .find(item => String(item?.offer?.nonce ?? '') === nonce && (!longSessionEnabled || isValidLongSessionOfferTurnLimit(item?.offer?.maxTurns, minTurns)));
   if (sdkSelected) return { selected: sdkSelected, source: 'sdk-indexer' };
   const mailboxHint = longSessionEnabled ? normalizeMailboxSignedOffer(mailboxRow) : null;
-  const longSessionHint = mailboxHint && isValidLongSessionOfferTurnLimit(mailboxHint.offer.maxTurns) ? mailboxHint : null;
+  const longSessionHint = mailboxHint && isValidLongSessionOfferTurnLimit(mailboxHint.offer.maxTurns, minTurns) ? mailboxHint : null;
   return longSessionHint ? { selected: longSessionHint, source: 'mailbox-refresh-hint' } : { selected: null, source: null };
 }
 
@@ -549,9 +549,9 @@ export function isValidOfferTurnLimit(value) {
   return Number.isSafeInteger(turns) && turns >= 1;
 }
 
-export function isValidLongSessionOfferTurnLimit(value) {
+export function isValidLongSessionOfferTurnLimit(value, minTurns = 3) {
   const turns = Number(value);
-  return Number.isSafeInteger(turns) && turns >= 3;
+  return Number.isSafeInteger(minTurns) && minTurns >= 3 && Number.isSafeInteger(turns) && turns >= minTurns;
 }
 
 export function normalizeMailboxSignedOffer(row) {

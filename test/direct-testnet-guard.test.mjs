@@ -1019,3 +1019,15 @@ test('fully_reserved finalized miner capacity is classified as a retryable capac
   assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=6'), true);
   assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=0'), true);
 });
+
+test('LongSession offer selection enforces the requested turn budget, not merely three turns', () => {
+  assert.equal(isValidLongSessionOfferTurnLimit(16, 17), false);
+  assert.equal(isValidLongSessionOfferTurnLimit(17, 17), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(1024, 17), true);
+  const row = { offer: { miner: '5Miner', modelHash: `0x${'11'.repeat(32)}`, precision: 2,
+    enclaveKey: `0x${'22'.repeat(32)}`, minEscrow: '100', maxTurns: 16, maxDuration: '600',
+    reattestEvery: 1, expiry: '12345', nonce: '67890' }, minerSignature: `0x${'33'.repeat(64)}` };
+  assert.equal(selectPreflightSignedOffer([], row, true, 17).selected, null);
+  const enough = { ...row, offer: { ...row.offer, maxTurns: 17 } };
+  assert.equal(selectPreflightSignedOffer([], enough, true, 17).selected.offer.maxTurns, 17);
+});

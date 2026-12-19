@@ -17,7 +17,7 @@
 - `b5d30b9` — allow retry after a fresh route is verified.
 - `2045656` — pass absolute journal budget to LongSession.
 - `a1596c0` — retry zero-turn miner queue failures safely.
-- The exact miner+endpoint route-pinning patch is in the production tree and is pending its own commit/push at this checkpoint.
+- `2175d4b` — pin autopilot paid execution to the exact preflight miner and endpoint.
 
 ## Current bounded policy
 - Maximum escrow/session: 2 FLOP.
@@ -32,10 +32,12 @@
 1. Channel `0xea5b0f20aa0171233117755936963fb2525163e914bfdbe1ed65cb2fa9c74470`, miner `5DJRKDKxWGR1ZAHZAsSyBuR7HbZZUFgyz51PhVq9kPmTmZK5`, endpoint `m55.flopmesh.com`, escrow 0.45 FLOP, open tx `0x5469befd02640b611a0317c32d48116e9bcdccb133c7926ad217a8e9f7cf0746`. Explorer confirmed channel open. Report `reports/direct-testnet-1797683491984.json`: zero turns, miner paid 0, voucher delta 0; miner returned `Pre-lock queue deadline exceeded before vLLM lock`. Journal marks channel orphaned with no verified turns; leave it for timeout refund.
 2. Channel `0xe7391fab734c546343648801cff273c775891cd7b460c1a6e7f9d0b3482806eb`, miner `5Cok1XjtrNotSHmTNEHts1fLN8rN4gSoUxekw3yigKRA8rvz`, endpoint `m11.flopmesh.com`, escrow 1.15 FLOP, open tx `0x0af23876dbb6dcd00d5db65d50bec64baf4865b647d4577b91bdb0044a0bbba7`. Explorer confirmed channel open, payment locked, evidence NONE. Report `reports/direct-testnet-1797684059451.json`: zero turns, miner paid 0, voucher delta 0; same pre-lock queue deadline error. Journal marks channel orphaned with no verified turns; leave it for timeout refund.
 
+Both channel-opening transactions paid an actual fee of 0.938426446695 FLOP each (1.876852893390 FLOP total).
+
 ## Spend guard / next run
 - Daily journal debit after the two attempts: 4.74 FLOP out of 5.00; only 0.26 FLOP remains, below the 0.45 FLOP minimum channel escrow. The next attempt should be blocked before opening a channel unless a verified refund is credited or the daily budget rolls over. Do not bypass this guard.
 - Current autopilot state: `blocked`, failure class `miner_queue_busy`; both failed miners are in `avoidMiners` for two hours.
-- The exact route-pinning patch prevents future preflight/execution miner mismatch. Run tests before committing/pushing it.
+- The exact route-pinning patch is committed as `2175d4b` and pushed to GitHub main; production and worktree must remain byte-identical.
 - Both channels remain open/orphaned until timeout. Do not call manual refund. Existing recovery timer may act only when the fee is within the unchanged 0.17 FLOP cap.
 - No verified `computeChannel.Settled` + `assets.Issued` same-block event has been confirmed for these attempts. Agent Voucher delta from these attempts is zero.
 

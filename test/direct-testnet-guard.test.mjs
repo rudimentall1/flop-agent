@@ -976,3 +976,15 @@ test('autonomous route can admit unknown or low reliability when endpoint is liv
   const row = { offer: { miner: 'miner-unknown', minEscrow: X('0.5'), maxDuration: 1200n, expiry: 5000n, maxTurns: 3 }, routable: true, capacity_fits: true, endpoint: 'https://miner.example', model_slug: 'qwen/qwen3-8b', capacity_free_slots: 1 };
   assert.equal(selectRoutableOffers([row], 'qwen/qwen3-8b', 10n ** 18n, 1, 1n, new Map(), 0, { allowUnknownReliability: true, softReliability: true }).length, 1);
 });
+
+
+test('zero-turn pre-lock queue rejection can retry another miner without a manual-reconcile dead end', async () => {
+  const { isZeroTurnMinerQueueFailure, directAutoProbeDecision, evaluateDirectAutoRun } = await import('../direct-testnet-guard.mjs');
+  const output = '500 {\"error\":\"AbortError: Pre-lock queue deadline exceeded before vLLM lock\"}\n{\"turns\":0,\"miner_paid_flop\":\"0\"}';
+  assert.equal(isZeroTurnMinerQueueFailure(output), true);
+  assert.equal(isZeroTurnMinerQueueFailure(output.replace('\"turns\":0', '\"turns\":1')), false);
+  const now = 100_000_000;
+  const state = { status: 'blocked', failureClass: 'miner_queue_busy', lastAttemptAt: now - 60_000 };
+  assert.equal(directAutoProbeDecision(state, now).run, true);
+  assert.equal(evaluateDirectAutoRun({ freeBalance: 20n, escrow: 1n, openFee: 1n, maxOpenFee: 2n, reserve: 3n, dailySpent: 0n, dailyCap: 5n, state, now }).run, true);
+});

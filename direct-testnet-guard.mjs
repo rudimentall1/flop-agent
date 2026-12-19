@@ -515,6 +515,13 @@ export function isMinerTurnTimeout(text) {
     /Pre-lock queue deadline exceeded before vLLM lock/i.test(value);
 }
 
+export function isZeroTurnMinerQueueFailure(text) {
+  const value = String(text ?? '');
+  return /Pre-lock queue deadline exceeded before vLLM lock/i.test(value) &&
+    /\"turns\"\s*:\s*0/.test(value) &&
+    /\"miner_paid_flop\"\s*:\s*\"0\"/.test(value);
+}
+
 export function offerNoncePreflightAllowed(nonceUsed, longSessionEnabled) {
   return nonceUsed !== true || longSessionEnabled === true;
 }
@@ -649,7 +656,7 @@ export function directAutoProbeDecision(state, now = Date.now()) {
 
   // Miner slots free up within minutes and a probe is cheap, so a missing route is rechecked sooner.
   // budget_exhausted is only "waiting for funds" (e.g. a faucet grant): probe again within a minute, not 15.
-  const retryAfterMs = ['capacity_race', 'budget_exhausted', 'rpc_rejected'].includes(state.failureClass) ? DIRECT_AUTO_CAPACITY_RACE_RETRY_MS
+  const retryAfterMs = ['capacity_race', 'budget_exhausted', 'rpc_rejected', 'miner_queue_busy'].includes(state.failureClass) ? DIRECT_AUTO_CAPACITY_RACE_RETRY_MS
     : ['no_verified_route', 'dispatch_rejected'].includes(state.failureClass) ? DIRECT_AUTO_NO_ROUTE_RETRY_MS
     : DIRECT_AUTO_BLOCKED_RETRY_MS;
   const retryAt = lastAttemptAt + retryAfterMs;
@@ -666,7 +673,7 @@ export function evaluateDirectAutoRun({ freeBalance, escrow, openFee, maxOpenFee
   if (state && ['running', 'pending', 'manual_reconcile_required'].includes(state.status)) {
     return { run: false, reason: 'manual_reconciliation_required' };
   }
-  if (state?.status === 'blocked' && !['fee_window_missed', 'no_verified_route', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
+  if (state?.status === 'blocked' && !['fee_window_missed', 'no_verified_route', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected', 'miner_queue_busy'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
     return { run: false, reason: 'blocked_backoff' };
   }
   if (openFee > maxOpenFee) return { run: false, reason: 'opening_fee_cap' };

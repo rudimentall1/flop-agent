@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isSettledComputeReport } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isSettledComputeReport } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -514,13 +514,16 @@ async function main() {
   const knownPreSubmit = rpcRejected || isDefinitelyPreSubmitFailure(output) ||
     /nothing was submitted|no channel was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers|NETWORK_PRELOCK_BACKOFF/i.test(output);
   const feeWindowMissed = knownPreSubmit && /FEE_WINDOW_MISSED/.test(output);
+  // The miner explicitly refused before acquiring its vLLM lock. The SDK has already orphaned
+  // the zero-turn channel for timeout refund; retrying another miner cannot double-pay this turn.
+  const zeroTurnQueueFailure = isZeroTurnMinerQueueFailure(output);
   // A dispatch error (`STOP: computeChannel.<Error>`) means the open extrinsic was included but
   // failed: the chain reverts it, so no channel exists and only the fee was spent. Confirm that with
   // the explorer before treating it as safe; anything else stays a manual reconcile.
   const dispatchRejected = !knownPreSubmit && !execution.timedOut && /STOP: computeChannel\.[A-Za-z]+/.test(output);
   const noChannelCreated = dispatchRejected &&
     canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0, IGNORED_OPEN_CHANNELS).ok;
-  const safeFailure = knownPreSubmit || noChannelCreated;
+  const safeFailure = knownPreSubmit || noChannelCreated || zeroTurnQueueFailure;
   const capacityRace = safeFailure && /MinerCapacityFullyReserved|D-0542|no live capacity on chain/.test(output);
   const minerTimedOut = execution.timedOut || isMinerTurnTimeout(output);
   const avoidMiners = minerTimedOut && submittedMiner
@@ -533,14 +536,16 @@ async function main() {
     miner: submittedMiner || running.miner,
     submittedMiner,
     status: safeFailure ? 'blocked' : 'manual_reconcile_required',
-    failureClass: feeWindowMissed ? 'fee_window_missed'
+    failureClass: zeroTurnQueueFailure ? 'miner_queue_busy'
+      : feeWindowMissed ? 'fee_window_missed'
       : /NETWORK_PRELOCK_BACKOFF/.test(output) ? 'network_prelock_backoff'
       : capacityRace ? 'capacity_race'
       : noChannelCreated ? 'dispatch_rejected'
       : rpcRejected ? 'rpc_rejected'
       : (knownPreSubmit ? 'pre_submit_blocked' : 'ambiguous_paid_operation'),
     avoidMiners,
-    reason: execution.timedOut ? 'execution timeout; reconcile before any retry' : `direct-ask ended without a verified settlement (code ${execution.code})`,
+    reason: zeroTurnQueueFailure ? 'miner queue deadline exceeded before vLLM lock; retry another miner'
+      : execution.timedOut ? 'execution timeout; reconcile before any retry' : `direct-ask ended without a verified settlement (code ${execution.code})`,
     detail: output.slice(-5000),
     lastAttemptAt: Date.now(),
   };

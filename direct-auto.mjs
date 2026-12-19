@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isSettledComputeReport } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -525,7 +525,7 @@ async function main() {
   const noChannelCreated = dispatchRejected &&
     canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0, IGNORED_OPEN_CHANNELS).ok;
   const safeFailure = knownPreSubmit || noChannelCreated || zeroTurnQueueFailure;
-  const capacityRace = safeFailure && /MinerCapacityFullyReserved|D-0542|no live capacity on chain/.test(output);
+  const capacityRace = safeFailure && isCapacityRaceText(output);
   const minerTimedOut = execution.timedOut || isMinerTurnTimeout(output);
   const avoidMiners = minerTimedOut && submittedMiner
     ? { ...avoidNow, [submittedMiner]: Date.now() + 2 * 60 * 60_000 }
@@ -546,6 +546,7 @@ async function main() {
       : (knownPreSubmit ? 'pre_submit_blocked' : 'ambiguous_paid_operation'),
     avoidMiners,
     reason: zeroTurnQueueFailure ? 'miner queue deadline exceeded before vLLM lock; retry another miner'
+      : capacityRace ? 'preflight miner has no free capacity; retry another miner'
       : execution.timedOut ? 'execution timeout; reconcile before any retry' : `direct-ask ended without a verified settlement (code ${execution.code})`,
     detail: output.slice(-5000),
     lastAttemptAt: Date.now(),

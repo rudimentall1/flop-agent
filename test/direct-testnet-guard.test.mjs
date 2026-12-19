@@ -27,6 +27,8 @@ import {
   activeAvoidMiners,
   parseAvoidMiners,
   isMinerTurnTimeout,
+  isMinerOfferUnavailable,
+  isCapacityRaceText,
   offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,
@@ -999,4 +1001,16 @@ test('preferred-only route selection pins both miner identity and endpoint', asy
   assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://m2-alt.example'), [bAlt]);
   assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://wrong.example'), []);
   assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5Missing', 'https://m1.example'), []);
+});
+
+
+test('miner offer HTTP 503 capacity refusal is a retryable capacity race', () => {
+  assert.equal(isMinerOfferUnavailable('5HEW /session/offer returned HTTP 503: {\"error\":\"no free capacity for another offer\"}'), true);
+  assert.equal(isMinerOfferUnavailable('5HEW /session/offer returned HTTP 503: {\"error\":\"temporary gateway failure\"}'), false);
+});
+
+
+test('no-free-capacity offer response is classified as a capacity race', () => {
+  assert.equal(isCapacityRaceText('miner /session/offer returned HTTP 503: {\"error\":\"no free capacity for another offer\"}'), true);
+  assert.equal(isCapacityRaceText('500 internal server error'), false);
 });

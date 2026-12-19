@@ -530,6 +530,16 @@ export function isZeroTurnMinerQueueFailure(text) {
     /\"miner_paid_flop\"\s*:\s*\"0\"/.test(value);
 }
 
+export function isMinerOfferUnavailable(text) {
+  return /no free capacity for another offer/i.test(String(text ?? ''));
+}
+
+export function isCapacityRaceText(text) {
+  const value = String(text ?? '');
+  return /MinerCapacityFullyReserved|D-0542|no live capacity on chain/i.test(value) ||
+    isMinerOfferUnavailable(value);
+}
+
 export function offerNoncePreflightAllowed(nonceUsed, longSessionEnabled) {
   return nonceUsed !== true || longSessionEnabled === true;
 }

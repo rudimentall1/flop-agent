@@ -18,6 +18,7 @@
 - `2045656` — pass absolute journal budget to LongSession.
 - `a1596c0` — retry zero-turn miner queue failures safely.
 - `2175d4b` — pin autopilot paid execution to the exact preflight miner and endpoint.
+- `d2f0162` — quarantine miners whose `/session/offer` returns HTTP 503 for no free capacity.
 
 ## Current bounded policy
 - Maximum escrow/session: 2 FLOP.
@@ -34,10 +35,12 @@
 
 Both channel-opening transactions paid an actual fee of 0.938426446695 FLOP each (1.876852893390 FLOP total).
 
+3. Preflight selected `5HEW99y1m95amEterVyTEDrjNYcBoujek8zAy4j42aHjAuPr` at `m50.flopmesh.com`. The child environment was verified to contain `FLOP_PREFERRED_MINER_ONLY=1` and the exact preflight miner+endpoint. That miner returned HTTP 503 `no free capacity for another offer`; direct-ask failed pre-submit and no channel-opening transaction was sent. The miner is now excluded for 20 minutes as a capacity race.
+
 ## Spend guard / next run
 - Gross journal debit is 4.74 FLOP, but SDK `walletBudgetDebit()` applies finalized evidence and currently reports a net debit of 4.29 FLOP; 0.71 FLOP remains under the 5.00 FLOP cap. One more route may proceed only if its exact signed minimum escrow is <=0.71 FLOP. A larger minimum must be blocked before opening. Do not raise the cap.
-- Current autopilot state: `blocked`, failure class `miner_queue_busy`; both failed miners are in `avoidMiners` for two hours.
-- The exact route-pinning patch is committed as `2175d4b` and pushed to GitHub main; production and worktree must remain byte-identical.
+- Current autopilot state: `blocked`, failure class `capacity_race`; the two queue-busy miners are avoided for two hours and the no-capacity preflight miner is avoided for 20 minutes.
+- Exact route pinning is committed as `2175d4b`; unavailable-offer quarantine is `d2f0162`; both are pushed to GitHub main. The full suite passes 128/128.
 - Both channels remain open/orphaned until timeout. Do not call manual refund. Existing recovery timer may act only when the fee is within the unchanged 0.17 FLOP cap.
 - No verified `computeChannel.Settled` + `assets.Issued` same-block event has been confirmed for these attempts. Agent Voucher delta from these attempts is zero.
 

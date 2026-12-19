@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, isDecodeTempError } from '../long-session-runner.mjs';
+import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
+
+test('long-session workflow makes every required turn a standalone useful inference', () => {
+  const prompt = 'Research the requested topic.';
+  const first = buildLongSessionMessages(prompt, [], 1);
+  const second = buildLongSessionMessages(prompt, ['Initial analysis'], 2);
+  const third = buildLongSessionMessages(prompt, ['Initial analysis', 'Audit notes'], 3);
+  assert.deepEqual([first.length, second.length, third.length], [2, 3, 3]);
+  assert.equal(second.at(-1).role, 'user');
+  assert.doesNotMatch(second.map(message => message.role).join(','), /assistant/);
+  assert.match(second.at(-1).content, /independently/i);
+  assert.match(third.at(-1).content, /rigorous final/i);
+});
+
+test('settlement aggregation requires every used channel to be closed and have a cooperative receipt', () => {
+  const records = [
+    { channel: '0x' + '11'.repeat(32), state: 'closed', turns: 2, escrow: '200' },
+    { channel: '0x' + '22'.repeat(32), state: 'closed', turns: 1, escrow: '300' },
+  ];
+  const captured = records.map((r, i) => ({
+    channelId: r.channel,
+    settled: { cooperative: true, txHash: '0x' + String(i + 1).padStart(64, '0'), minerPaid: String((i + 1) * 100), burned: '0' },
+  }));
+  const result = aggregateLongSessionSettlements(records, captured);
+  assert.equal(result.cooperative, true);
+  assert.equal(result.minerPaid, '300');
+  assert.equal(result.escrow, '500');
+  assert.equal(result.txHashes.length, 2);
+
+  const missing = aggregateLongSessionSettlements(records, captured.slice(0, 1));
+  assert.equal(missing.cooperative, false);
+  assert.equal(missing.minerPaid, '100');
+});
+
+test('verified inference without cooperative=true and a finalized settlement tx is not a completed paid cycle', () => {
+  const channel = '0x' + '44'.repeat(32);
+  const records = [{ channel, state: 'closed', turns: 3, escrow: '680' }];
+
+  // Reproduces m33: inference receipts exist and chain channel is Closed,
+  // but there is no verified cooperative settlement response/transaction.
+  const nonCooperative = aggregateLongSessionSettlements(records, [{
+    channelId: channel,
+    settled: { cooperative: false, txHash: null, minerPaid: '0', burned: '0' },
+  }]);
+  assert.equal(nonCooperative.cooperative, false);
+  assert.equal(nonCooperative.txHash, null);
+  assert.equal(nonCooperative.minerPaid, '0');
+  assert.equal(settlementIsConfirmed('Closed', { cooperative: false, txHash: null }), false);
+
+  // Neither a missing tx nor a tx without cooperative=true is enough.
+  assert.equal(settlementIsConfirmed('Closed', { cooperative: true, txHash: null }), false);
+  assert.equal(settlementIsConfirmed('Closed', { cooperative: false, txHash: '0x' + '55'.repeat(32) }), false);
+  assert.equal(settlementIsConfirmed('Closed', { cooperative: true, txHash: '0x' + '66'.repeat(32) }), true);
+});
+
+test('orphaned or unused channels cannot be reported as a successful cooperative session', () => {
+  const records = [
+    { channel: '0x' + '11'.repeat(32), state: 'orphaned', turns: 1, escrow: '200' },
+  ];
+  const captured = [{ channelId: records[0].channel, settled: { cooperative: true, txHash: '0x' + '33'.repeat(32), minerPaid: '200', burned: '0' } }];
+  assert.equal(aggregateLongSessionSettlements(records, captured).cooperative, false);
+  assert.equal(aggregateLongSessionSettlements([{ ...records[0], turns: 0 }], []).cooperative, false);
+});
+
+
+test('resolves LongSession from the imported SDK module namespace, not the SDK path descriptor', () => {
+  const namespace = { LongSession: { open: async () => ({}) }, createLongSessionRuntime: async () => ({}) };
+  assert.equal(assertLongSessionSupport({ computeChannel: namespace }), namespace);
+  assert.throws(() => assertLongSessionSupport({}), /PRE_SUBMIT: installed SDK does not expose computeChannel\.LongSession/);
+});
+
+
+test('acquires the payer spend-journal lock before reading state or budget debit', async () => {
+  let locked = false;
+  const journal = {
+    async acquire() { locked = true; },
+    async release() { locked = false; },
+    state() { assert.equal(locked, true, 'state read must happen under the journal lock'); return { channels: [{ channel: '0x' + '11'.repeat(32) }] }; },
+    budgetDebit() { assert.equal(locked, true, 'budget read must happen under the journal lock'); return 123n; },
+  };
+  const snapshot = await captureLockedJournalSnapshot(journal);
+  assert.equal(locked, true, 'lock remains held for LongSession.open and the work session');
+  assert.equal(snapshot.debit, 123n);
+  assert.equal(snapshot.channels.length, 1);
+  await journal.release();
+  assert.equal(locked, false);
+});
+
+
+test('bare open is accepted only when pinned to the preflight-signed miner, model and enclave within the lock window', () => {
+  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 900);
+  const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
+  const modelHash = bytes(1), measuredRoot = bytes(2), decodePolicyHash = bytes(3), enclaveKey = bytes(4), agentKey = bytes(5);
+  const miner = '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC';
+  const minerBytes = bytes(6);
+  const state = {
+    miner, pair: { publicKey: minerBytes },
+    identity: { modelHash, measuredRoot, decodePolicyHash, precision: 16 },
+    selectedOffer: { offer: { miner: minerBytes, nonce: 777n, modelHash, precision: 16, enclaveKey } },
+    report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { nonce: '777', enclave_matches_v2_proof: true } },
+  };
+  const args = [miner, modelHash, measuredRoot, decodePolicyHash, 16, enclaveKey, agentKey,
+    { max_turns: 3, max_duration: 900n, reattest_every: 1 }, 410000000000000000n, 123456n, 'Standard'];
+  const accepted = assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
+  assert.equal(accepted.escrow, 410000000000000000n);
+  const refreshedBareArgs = [...args.slice(0, 9), 987654321n, args[10]];
+  assert.equal(assertBareOpenMatchesVerifiedRoute({ args: refreshedBareArgs, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n }).nonce, '987654321');
+  assert.equal(assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 9), 777n, args[10]], state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n }).nonce, '777');
+  assert.throws(() => assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 5), bytes(9), ...args.slice(6)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n }), /enclave key/);
+  assert.throws(() => assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 8), 21000000000000000000n, ...args.slice(9)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n }), /escrow/);
+});
+
+
+test('accepts a fresh miner-signed offer only when its miner, model and enclave match the preflight route', () => {
+  const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
+  const modelHash = bytes(1), measuredRoot = bytes(2), decodePolicyHash = bytes(3), enclaveKey = bytes(4), agentKey = bytes(5);
+  const signature = Uint8Array.from({ length: 64 }, (_, i) => i + 1);
+  const miner = '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC';
+  const minerBytes = bytes(6);
+  const state = {
+    miner, pair: { publicKey: minerBytes }, catalogMinEscrowFlop: '0.4',
+    identity: { modelHash, measuredRoot, decodePolicyHash, precision: 16 },
+    selectedOffer: { offer: { miner: minerBytes, nonce: 777n, modelHash, precision: 16, enclaveKey } },
+    report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { nonce: '777', enclave_matches_v2_proof: true } },
+  };
+  const freshOffer = { miner: minerBytes, model_hash: modelHash, precision: 16, enclave_key: enclaveKey,
+    sla: { max_turns: 1024, max_duration: 600n, reattest_every: 1 }, nonce: 999n, minEscrow: 400000000000000000n, forward: null };
+  const args = [freshOffer, signature, measuredRoot, decodePolicyHash, agentKey, 410000000000000000n, signature, 'Standard'];
+  const accepted = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
+  assert.equal(accepted.nonce, '999', 'fresh signed offer nonce may differ from the listing nonce');
+  assert.equal(accepted.escrow, 410000000000000000n);
+  assert.throws(() => assertOfferOpenMatchesVerifiedRoute({ args: [{ ...freshOffer, enclave_key: bytes(9) }, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n }), /enclave key/);
+});
+
+
+test('fresh offers are selected by verified identity and turn limit, not the preflight nonce', () => {
+  const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
+  const minerBytes = bytes(6), modelHash = bytes(1), enclaveKey = bytes(4);
+  const state = { miner: '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC', pair: { publicKey: minerBytes },
+    identity: { modelHash, measuredRoot: bytes(2), decodePolicyHash: bytes(3), precision: 16 }, selectedOffer: { offer: { enclaveKey } }, report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { enclave_matches_v2_proof: true } } };
+  const fresh = { miner: minerBytes, nonce: 999n, modelHash, precision: 16, enclaveKey, maxTurns: 3 };
+  assert.equal(matchesVerifiedOfferIdentity(fresh, state), true);
+  assert.equal(matchesVerifiedOfferIdentity({ ...fresh, nonce: 1000n, maxTurns: 2 }, state), false);
+  assert.equal(matchesVerifiedOfferIdentity({ ...fresh, modelHash: bytes(20) }, state), false);
+  assert.equal(matchesVerifiedOfferIdentity({ ...fresh, enclaveKey: bytes(30) }, state), false);
+  assert.equal(matchesVerifiedOfferIdentity({ ...fresh, miner: bytes(40) }, state), false);
+});
+
+
+test('reuses the preflight-fetched signed offer only while its identity, expiry, nonce and SLA remain valid', () => {
+  const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
+  const minerBytes = bytes(6), modelHash = bytes(1), enclaveKey = bytes(4);
+  const state = { miner: '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC', pair: { publicKey: minerBytes },
+    identity: { modelHash, measuredRoot: bytes(2), decodePolicyHash: bytes(3), precision: 16 },
+    selectedOffer: { offer: { enclaveKey } },
+    report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { enclave_matches_v2_proof: true } } };
+  const signedOffer = { offer: { miner: minerBytes, modelHash, precision: 16, enclaveKey, maxTurns: 3,
+    maxDuration: 120n, expiry: 1000n, minEscrow: 10n, nonce: 900n } };
+  const base = { signedOffer, state, finalizedBlock: 900n, nonceUsed: false, blockMs: 5000n, maxEscrow: 100n };
+  assert.equal(prefetchedOfferCanBeReused(base), true);
+  assert.equal(prefetchedOfferCanBeReused({ ...base, nonceUsed: true }), false);
+  assert.equal(prefetchedOfferCanBeReused({ ...base, finalizedBlock: 996n }), false);
+  assert.equal(prefetchedOfferCanBeReused({ ...base, maxEscrow: 5n }), false);
+  assert.equal(prefetchedOfferCanBeReused({ ...base, signedOffer: { offer: { ...signedOffer.offer, maxTurns: 2 } } }), false);
+});
+
+
+test('temperature fallback is limited to explicit decode-policy or temperature rejection', () => {
+  assert.equal(isDecodeTempError(new Error('HTTP 400: bad request')), false);
+  assert.equal(isDecodeTempError(new Error('HTTP 503: service unavailable')), false);
+  assert.equal(isDecodeTempError(new Error('HTTP 400: temperature 0.1 conflicts with the pinned decode policy (serves 0.7)')), true);
+  assert.equal(isDecodeTempError(new Error('invalid or unsupported temperature value')), true);
+  assert.equal(isDecodeTempError(new Error('decode policy mismatch for temperature')), true);
+});

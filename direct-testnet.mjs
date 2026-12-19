@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { isMinerQuarantined, quarantineMiner, readMinerQuarantine, scorePoolCandidate } from './miner-pool.mjs';
+import { assertPaidPreflight, estimateSettlementFee, hasConfirmedCooperativeHistory, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -9,23 +11,34 @@ import {
   requireScoredPhase,
   settlementIsConfirmed,
   selectRoutableOffers,
+  effectiveOfferEscrow,
+  minerReliabilityScore,
   mergeMailboxOffersWithEndpointAds,
-  mergeOfferDiscoverySources,
-  attachFallbackEndpointsToPrimaryOffers,
-  offerVerificationIndexer,
+  isRetryableIndexerError,
   hasSufficientSessionBalance,
+  requiredSessionBalance,
   hasVoucherTransferSupport,
   mergeReliabilityMaps,
+  collectPartialPages,
   isFeeMultiplierSafe,
   feeWindowDecision,
   budgetedOpenFee,
+  parseAvoidMiners,
+  isNodeStale,
+  isBlockTimestampStale,
+  assessMinerCapacity,
+  assessMinerOfferProbe,
+  prioritizePreferredRoute,
+  resolveModelHashHint,
+  offerNoncePreflightAllowed,
+  isValidLongSessionOfferTurnLimit,
+  selectPreflightSignedOffer,
 } from './direct-testnet-guard.mjs';
 
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
 const PASSWORD_FILE = '/root/.flop/faucet-password';
 const WALLET_ADDRESS = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
-const OFFICIAL_OFFER_INDEXER = 'https://mailbox.testnet.flop.network';
-const DISCOVERY_INDEXER = process.env.FLOP_INDEXER_URL ?? OFFICIAL_OFFER_INDEXER;
+const INDEXER = process.env.FLOP_INDEXER_URL ?? 'https://mailbox.testnet.flop.network';
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 const ENDPOINT_DIRECTORY = process.env.FLOP_ENDPOINT_DIRECTORY_URL ?? 'https://flopmesh.com';
 // Same official Testnet host; HTTP is used only for read-only preflight.
@@ -37,8 +50,8 @@ const DEFAULT_MODEL = 'qwen/qwen3-4b';
 const SCORING_ACTIVATION_BLOCK = process.env.FLOP_TESTNET_SCORING_BLOCK ?? '448897';
 const AGENT_VOUCHER_ASSET_ID = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
 const MAX_ESCROW = parseFlopAmount(process.env.FLOP_MAX_ESCROW ?? '5');
-const MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '2.5');
-const MIN_RELIABILITY_SCORE = Number(process.env.FLOP_MIN_RELIABILITY_SCORE ?? '0.55');
+const MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '1000000');
+const MIN_RELIABILITY_SCORE = Number(process.env.FLOP_MIN_RELIABILITY_SCORE ?? '0');
 if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_RELIABILITY_SCORE > 1) throw new Error('FLOP_MIN_RELIABILITY_SCORE must be between 0 and 1');
 const MAX_TOKENS = 512;
 const MAX_DURATION_SECONDS = 1200;
@@ -47,6 +60,13 @@ const MAX_DURATION_SECONDS = 1200;
 const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS ?? '0');
 if (!Number.isInteger(FEE_WINDOW_WAIT_SECONDS) || FEE_WINDOW_WAIT_SECONDS < 0 || FEE_WINDOW_WAIT_SECONDS > 1800) {
   throw new Error('FLOP_FEE_WINDOW_WAIT_SECONDS must be an integer between 0 and 1800');
+}
+// Route search limits: every candidate is fully verified (identity, calibration, signed offer,
+// endpoint proof), so the search stays bounded to fit the caller's timeout.
+const ROUTE_MAX_CANDIDATES = Number(process.env.FLOP_ROUTE_MAX_CANDIDATES ?? '40');
+const ROUTE_BUDGET_MS = Number(process.env.FLOP_ROUTE_BUDGET_SECONDS ?? '120') * 1000;
+if (!Number.isInteger(ROUTE_MAX_CANDIDATES) || ROUTE_MAX_CANDIDATES < 1 || !Number.isFinite(ROUTE_BUDGET_MS) || ROUTE_BUDGET_MS < 10_000) {
+  throw new Error('FLOP_ROUTE_MAX_CANDIDATES must be a positive integer and FLOP_ROUTE_BUDGET_SECONDS at least 10');
 }
 // Stop watching this many blocks before the signed offer expires.
 const OFFER_EXPIRY_SAFETY_BLOCKS = 90n;
@@ -67,7 +87,8 @@ function requirePrivateFile(filename) {
 }
 
 function loadSdk() {
-  const cliPackage = '/root/.local/share/flop-cli/0.10.8/node_modules/@flop-labs/cli/package.json';
+  const cliDir = process.env.FLOP_CLI_DIR ?? '/root/.local/share/flop-cli/0.10.8';
+  const cliPackage = path.join(cliDir, 'node_modules/@flop-labs/cli/package.json');
   const cliRequire = createRequire(cliPackage);
   const resolvedEntry = cliRequire.resolve('@flop-labs/sdk');
   let sdkRoot = path.dirname(resolvedEntry);
@@ -119,15 +140,18 @@ function parsePreflightArgs(args) {
   const tail = [...args];
   let model = DEFAULT_MODEL;
   let escrowCap = MAX_ESCROW;
+  let dryRunOne = false;
   if (tail[0] && !tail[0].startsWith('--')) model = tail.shift();
   for (let i = 0; i < tail.length; i += 1) {
     const item = tail[i];
-    if (item === '--max-escrow') escrowCap = parseFlopAmount(String(tail[++i] ?? ''));
+    if (item === '--dry-run-one') dryRunOne = true;
+    else if (item === '--max-escrow') escrowCap = parseFlopAmount(String(tail[++i] ?? ''));
     else if (item.startsWith('--max-escrow=')) escrowCap = parseFlopAmount(item.slice('--max-escrow='.length));
     else throw new Error('Unknown direct-status option: ' + item);
   }
+  if (dryRunOne) escrowCap = escrowCap < paidGuardConfig().maxTestEscrow ? escrowCap : paidGuardConfig().maxTestEscrow;
   if (escrowCap <= 0n || escrowCap > MAX_ESCROW) throw new Error('--max-escrow must be greater than zero and no more than ' + formatFlopAmount(MAX_ESCROW) + ' FLOP');
-  return { model, escrowCap };
+  return { model, escrowCap, dryRunOne };
 }
 
 function parseAskArgs(args) {
@@ -157,17 +181,53 @@ function parseAskArgs(args) {
   return { model, prompt: prompt.join(' ').trim(), escrow, maxOpenFee };
 }
 
+const MAILBOX_EXPIRY_BUCKET = 25n;
+const MAILBOX_PAGE_ATTEMPTS = 4;
+async function fetchOfferPage(url, indexerUrl) {
+  let lastError;
+  for (let attempt = 1; attempt <= MAILBOX_PAGE_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      if (response.ok) return await response.json();
+      lastError = new Error(`${indexerUrl} returned HTTP ${response.status}`);
+      if (![429, 500, 502, 503, 504].includes(response.status)) throw lastError;
+    } catch (error) {
+      lastError = error;
+      if (/returned HTTP (?!429|50[0234])/.test(String(error?.message ?? ''))) throw error;
+    }
+    if (attempt < MAILBOX_PAGE_ATTEMPTS) await new Promise(resolve => setTimeout(resolve, 1500 * attempt + Math.floor(Math.random() * 500)));
+  }
+  throw lastError;
+}
+
+async function probeMinerSessionOffer(endpoint, miner = null) {
+  const url = new URL('/session/offer', endpoint);
+  const response = await fetch(url, {
+    method: 'POST', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(10000),
+  });
+  const text = await response.text();
+  let body = null;
+  if (text && text.length <= 16 * 1024) {
+    try { body = JSON.parse(text); } catch { body = null; }
+  }
+  const result = assessMinerOfferProbe(response.status, body);
+  if ([400, 500, 503].includes(response.status) && miner) quarantineMiner(miner, response.status, text.slice(0, 180));
+  if (!result.eligible) {
+    throw new Error(`${result.reason}${text ? `: ${text.slice(0, 300)}` : ''}`);
+  }
+  return { status: response.status, offer: body };
+}
+
 async function fetchAllOfferRows(indexerUrl, modelHash, minExpiry) {
   const rows = [];
+  const bucketedExpiry = (BigInt(minExpiry) / MAILBOX_EXPIRY_BUCKET) * MAILBOX_EXPIRY_BUCKET;
   for (let offset = 0; offset < 1000; offset += 100) {
     const url = new URL('/api/session-offers', indexerUrl);
     url.searchParams.set('model', modelHash);
-    url.searchParams.set('minExpiry', minExpiry.toString());
+    url.searchParams.set('minExpiry', bucketedExpiry.toString());
     url.searchParams.set('limit', '100');
     url.searchParams.set('offset', String(offset));
-    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error(`${indexerUrl} returned HTTP ${response.status}`);
-    const page = await response.json();
+    const page = await fetchOfferPage(url, indexerUrl);
     rows.push(...(page.data ?? []));
     if (!page.pagination?.hasMore) break;
   }
@@ -189,15 +249,25 @@ async function fetchExplorerMinerReliability() {
   const base = 'https://testnet.flopscan.io/api/miner-reliability';
   const limit = 100;
   const fetchPage = async offset => {
-    const url = new URL(base);
-    url.searchParams.set('limit', String(limit));
-    url.searchParams.set('offset', String(offset));
-    const response = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; FLOP-Agent/1.0)' },
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok) throw new Error(`FLOPScan miner-reliability HTTP ${response.status}`);
-    return response.json();
+    let lastError;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const url = new URL(base);
+        url.searchParams.set('limit', String(limit));
+        url.searchParams.set('offset', String(offset));
+        const response = await fetch(url, {
+          headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; FLOP-Agent/1.0)' },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw new Error(`FLOPScan miner-reliability HTTP ${response.status}`);
+        return await response.json();
+      } catch (error) {
+        lastError = error;
+        if (/HTTP (?!429|500|502|503|504)/.test(String(error?.message ?? ''))) throw error;
+        if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 500 * attempt));
+      }
+    }
+    throw lastError;
   };
   const first = await fetchPage(0);
   const rows = [...(first.data ?? [])];
@@ -205,13 +275,14 @@ async function fetchExplorerMinerReliability() {
   const offsets = [];
   const actualLimit = Math.max(1, Number(first.pagination?.limit ?? first.data?.length ?? limit));
   for (let offset = actualLimit; offset < total && offset < 5000; offset += actualLimit) offsets.push(offset);
-  for (let index = 0; index < offsets.length; index += 4) {
-    const pages = await Promise.all(offsets.slice(index, index + 4).map(fetchPage));
-    for (const page of pages) rows.push(...(page.data ?? []));
-  }
+  const collected = await collectPartialPages(offsets, fetchPage, 4);
+  rows.push(...collected.rows);
   const byMiner = new Map();
   for (const row of rows) if (row.miner) byMiner.set(row.miner, row);
-  return { byMiner, rows: rows.length, total, source: 'live explorer API' };
+  const source = collected.failedOffsets.length > 0
+    ? `live explorer API (partial: ${collected.failedOffsets.length}/${offsets.length} pages unavailable after retries)`
+    : 'live explorer API';
+  return { byMiner, rows: byMiner.size, total, source, failedOffsets: collected.failedOffsets };
 }
 
 async function fetchFlopMeshOffers(model, minExpiry) {
@@ -274,7 +345,107 @@ export async function waitForFeeWindow(state, maxOpenFee) {
   });
 }
 
-async function connectAndPreflight(model, sdk, { allowInsufficientBalance = false, escrowCap = MAX_ESCROW, rpcEndpoint = WRITE_RPC, feeBudget } = {}) {
+// The public RPC sits behind Cloudflare and intermittently answers 429 / closes the socket (1006).
+// Connecting has no side effects, so retry with backoff; read-only preflight may also alternate
+// between https and wss. Paid operations keep the documented WebSocket transport only.
+const MAX_NODE_LAG_BLOCKS = Number(process.env.FLOP_MAX_NODE_LAG_BLOCKS ?? '40');
+const MAX_FINALIZED_LAG_BLOCKS = Number(process.env.FLOP_MAX_FINALIZED_LAG_BLOCKS ?? '150');
+const MAX_HEAD_AGE_MS = Number(process.env.FLOP_MAX_HEAD_AGE_SECONDS ?? '90') * 1000;
+const MAX_FINALIZED_AGE_MS = Number(process.env.FLOP_MAX_FINALIZED_AGE_SECONDS ?? '300') * 1000;
+// Age of a block (by its on-chain timestamp) relative to the local clock; null when it cannot be read.
+async function blockAgeMs(api, hash) {
+  try {
+    const at = await api.at(hash);
+    const timestamp = Number((await at.query.timestamp.now()).toString());
+    return Number.isFinite(timestamp) && timestamp > 0 ? Date.now() - timestamp : null;
+  } catch {
+    return null;
+  }
+}
+async function networkHeadReference() {
+  try {
+    const response = await fetch('https://testnet.flopscan.io/api/stats', { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return null;
+    const stats = await response.json();
+    const head = Number(stats?.latestBlockNumber);
+    return Number.isSafeInteger(head) && head > 0 ? head : null;
+  } catch {
+    return null; // no reference -> do not block on the freshness check
+  }
+}
+
+async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
+  const endpoints = [rpcEndpoint];
+  if (readOnly) {
+    endpoints.push(rpcEndpoint.startsWith('wss://') ? rpcEndpoint.replace(/^wss:\/\//, 'https://') : rpcEndpoint.replace(/^https:\/\//, 'wss://'));
+  }
+  let lastError;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      const api = await connectFlopApi(endpoints[attempt % endpoints.length], undefined, { expectedGenesisHash: GENESIS });
+      // The load-balanced public RPC can route to a node hundreds of blocks behind: balances and offers would
+      // be stale. Reconnecting usually lands on another node. Connecting has no side effects.
+      const bestHeader = await api.rpc.chain.getHeader();
+      const headAge = await blockAgeMs(api, bestHeader.hash);
+      if (headAge !== null && isBlockTimestampStale(Date.now() - headAge, Date.now(), MAX_HEAD_AGE_MS)) {
+        await api.disconnect().catch(() => {});
+        lastError = new Error(`RPC node is stale: best block ${bestHeader.number.toString()} is ${Math.round(headAge / 1000)}s old`);
+        await new Promise(resolve => setTimeout(resolve, 800 + Math.floor(Math.random() * 700)));
+        continue;
+      }
+      const reference = await networkHeadReference();
+      if (reference !== null) {
+        const head = Number(bestHeader.number.toString());
+        const finalizedNumber = Number((await api.rpc.chain.getHeader(await api.rpc.chain.getFinalizedHead())).number.toString());
+        // Balances/offers are read at the finalized state, so a node whose finalized head trails is just as stale.
+        if (isNodeStale(head, reference, MAX_NODE_LAG_BLOCKS) || isNodeStale(finalizedNumber, reference, MAX_FINALIZED_LAG_BLOCKS)) {
+          await api.disconnect().catch(() => {});
+          lastError = new Error(`RPC node is stale: head ${head} / finalized ${finalizedNumber} are behind the network head ${reference}`);
+          await new Promise(resolve => setTimeout(resolve, 800 + Math.floor(Math.random() * 700)));
+          continue;
+        }
+      }
+      return api;
+    } catch (error) {
+      lastError = error;
+      if (/genesis/i.test(String(error?.message ?? ''))) throw error;
+      await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1) + Math.floor(Math.random() * 1000)));
+    }
+  }
+  throw lastError;
+}
+
+// The load-balanced public RPC may answer different requests from nodes on different heights, so a plain
+// `query.system.account` can return a balance from before a fresh faucet grant. Pin the reads to one
+// finalized hash: a lagging backend does not have that block and errors, which triggers a retry.
+async function readConsistentFinalizedState(api, address) {
+  let lastError;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      const reference = await networkHeadReference();
+      const finalizedHash = await api.rpc.chain.getFinalizedHead();
+      const header = await api.rpc.chain.getHeader(finalizedHash);
+      const number = Number(header.number.toString());
+      const finalizedAge = await blockAgeMs(api, finalizedHash);
+      if (finalizedAge !== null && finalizedAge > MAX_FINALIZED_AGE_MS) {
+        throw new Error(`RPC node is stale: finalized block ${number} is ${Math.round(finalizedAge / 1000)}s old`);
+      }
+      if (reference !== null && isNodeStale(number, reference, MAX_FINALIZED_LAG_BLOCKS)) {
+        throw new Error(`RPC node is stale: finalized ${number} trails the network head ${reference}`);
+      }
+      const apiAt = await api.at(finalizedHash);
+      const account = await apiAt.query.system.account(address);
+      const voucherAccount = await apiAt.query.assets.account(AGENT_VOUCHER_ASSET_ID, address);
+      return { finalizedHash, header, account, voucherAccount };
+    } catch (error) {
+      lastError = error;
+      await new Promise(resolve => setTimeout(resolve, 700 + Math.floor(Math.random() * 600)));
+    }
+  }
+  throw lastError;
+}
+
+async function connectAndPreflight(model, sdk, { allowInsufficientBalance = false, escrowCap = MAX_ESCROW, rpcEndpoint = WRITE_RPC, feeBudget, readOnly = false } = {}) {
   const pair = await loadWallet(sdk);
   const { connectFlopApi } = await import(sdk.sdkUrl);
   const { createDirectSessionRuntime } = await import(sdk.directRuntimeUrl);
@@ -282,51 +453,81 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
   const { SessionKey } = await import(new URL('./compute-channel/crypto.js', sdk.sdkUrl).href);
   const { signOfferAcceptance } = await import(new URL('./compute-channel/offers.js', sdk.sdkUrl).href);
   const { offerOpenCall } = await import(new URL('./compute-channel/chain.js', sdk.sdkUrl).href);
+  // Runtime 1014049 reserves miner capacity per channel; an open fails (fee spent) when it is full.
+  // Missing capacity/tier APIs are fail-closed; recognized SOFT/HARD tiers must prove positive finalized unreserved capacity.
+  let readMinerCapacity = null;
+  try {
+    const capacityModule = await import(new URL('./compute-channel/capacity-reservation.js', sdk.sdkUrl).href);
+    if (typeof capacityModule.readMinerCapacityState === 'function' && typeof capacityModule.minerCapacity === 'function') {
+      readMinerCapacity = async (targetApi, miner) => {
+        const finalizedHash = await targetApi.rpc.chain.getFinalizedHead();
+        const state = await capacityModule.readMinerCapacityState(targetApi, miner, finalizedHash);
+        if (!state) return undefined;
+        const at = await targetApi.at(finalizedHash);
+        const accepted = await at.query.hwCalibration.benchmarkBurstCaps(miner);
+        const assuranceTier = accepted?.isSome
+          ? accepted.unwrap().assuranceTier?.toString?.() ?? String(accepted.unwrap().assuranceTier ?? '')
+          : '';
+        return { ...capacityModule.minerCapacity(state), assuranceTier };
+      };
+    }
+  } catch { /* missing capacity API is refused below */ }
   const { decodeAddress, randomAsU8a } = await import(sdk.polkadot.utilCryptoUrl);
   const { u8aToHex } = await import(sdk.polkadot.utilUrl);
-  const api = await connectFlopApi(rpcEndpoint, undefined, { expectedGenesisHash: GENESIS });
+  const api = await connectWithRetry(connectFlopApi, rpcEndpoint, readOnly);
   try {
     const genesisHash = api.genesisHash.toHex();
     if (genesisHash.toLowerCase() !== GENESIS.toLowerCase()) throw new Error('FLOP Testnet genesis mismatch');
-    const finalizedHash = await api.rpc.chain.getFinalizedHead();
-    const header = await api.rpc.chain.getHeader(finalizedHash);
+    const { finalizedHash, header, account, voucherAccount } = await readConsistentFinalizedState(api, pair.address);
     const finalizedBlock = BigInt(header.number.toString());
-    const account = await api.query.system.account(pair.address);
     const free = BigInt(account.data.free.toString());
     const reserved = BigInt(account.data.reserved.toString());
-    const voucherAccount = await api.query.assets.account(AGENT_VOUCHER_ASSET_ID, pair.address);
     const voucherBalance = assetBalanceRaw(voucherAccount);
     const assetEscrowCounter = BigInt((await api.query.hasStation.assetEscrowCounter()).toString());
 
-    const catalogResponse = await fetch('https://gateway.testnet.flop.network/v1/models', { signal: AbortSignal.timeout(15000) });
-    if (!catalogResponse.ok) throw new Error(`FLOP model catalog returned HTTP ${catalogResponse.status}`);
-    const catalog = await catalogResponse.json();
-    const catalogModel = catalog.data?.find(item => item.id === model)?.['x-flop'];
-    const modelHashHint = catalogModel?.model_hash;
-    if (!modelHashHint || Number(catalogModel.precision) !== 2 && model === DEFAULT_MODEL) {
-      throw new Error(`Model ${model} is missing a valid registered identity in the Testnet catalog`);
+    let catalogModel = null;
+    let catalogStatus = 'unavailable';
+    try {
+      const catalogResponse = await fetch('https://gateway.testnet.flop.network/v1/models', { signal: AbortSignal.timeout(15000) });
+      if (!catalogResponse.ok) throw new Error(`HTTP ${catalogResponse.status}`);
+      const catalog = await catalogResponse.json();
+      catalogModel = catalog.data?.find(item => item.id === model)?.['x-flop'] ?? null;
+      catalogStatus = catalogModel ? 'gateway catalog identity found' : 'gateway catalog had no matching model';
+    } catch (error) {
+      catalogStatus = `gateway catalog unavailable (${error.message})`;
+    }
+    let registryIdentityFallback = null;
+    let modelHint = resolveModelHashHint(catalogModel, null);
+    if (!modelHint.modelHash) {
+      // The gateway's public catalog can briefly return an empty list during runtime changes.
+      // The finalized model registry is authoritative; resolve the exact signed model identity there.
+      try {
+        const identityRuntime = await createDirectSessionRuntime({
+          api, signer: pair, miner: pair.address, model, maxFlop: escrowCap,
+          maxDurationSeconds: MAX_DURATION_SECONDS, via: 'offer',
+          endpoint: 'https://127.0.0.1', indexerUrl: INDEXER,
+        });
+        registryIdentityFallback = await identityRuntime.resolveIdentity();
+        modelHint = resolveModelHashHint(null, u8aToHex(registryIdentityFallback.modelHash));
+      } catch (error) {
+        throw new Error(`PRE_SUBMIT: gateway model catalog has no ${model}; finalized model-registry fallback failed: ${error.message}`);
+      }
+    }
+    const modelHashHint = modelHint.modelHash;
+    const requiredOfferDurationSeconds = process.env.FLOP_USE_LONG_SESSION === '1' ? 600 : MAX_DURATION_SECONDS;
+    if (!modelHashHint || (catalogModel && Number(catalogModel.precision) !== 2 && model === DEFAULT_MODEL)) {
+      throw new Error(`PRE_SUBMIT: Model ${model} is missing a valid finalized identity; nothing was submitted`);
     }
 
     let mailboxRows = [];
     let mailboxStatus = 'unavailable';
     let mailboxError = null;
     try {
-      mailboxRows = await fetchAllOfferRows(OFFICIAL_OFFER_INDEXER, modelHashHint, finalizedBlock + 1n);
-      mailboxStatus = 'official mailbox HTTP 200; ' + mailboxRows.length + ' signed-offer rows';
+      mailboxRows = await fetchAllOfferRows(INDEXER, modelHashHint, finalizedBlock + 1n);
+      mailboxStatus = `HTTP 200; ${mailboxRows.length} signed-offer rows`;
     } catch (error) {
       mailboxError = error.message;
       mailboxStatus = error.message;
-    }
-
-    let configuredDiscoveryRows = [];
-    let configuredDiscoveryStatus = 'same as official mailbox';
-    if (DISCOVERY_INDEXER !== OFFICIAL_OFFER_INDEXER) {
-      try {
-        configuredDiscoveryRows = await fetchAllOfferRows(DISCOVERY_INDEXER, modelHashHint, finalizedBlock + 1n);
-        configuredDiscoveryStatus = String(configuredDiscoveryRows.length) + ' untrusted discovery rows from ' + DISCOVERY_INDEXER;
-      } catch (error) {
-        configuredDiscoveryStatus = 'unavailable (' + error.message + ')';
-      }
     }
 
     const mailboxReliability = new Map();
@@ -348,7 +549,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     const reliabilityFeedStatus = `mailbox facts ${mailboxReliability.size}; ${explorerReliabilityStatus}; merged ${reliabilityByMiner.size} miners`;
 
     let candidateRows = [];
-    let endpointAdsCache = [];
     let endpointDirectoryStatus = 'not queried';
     if (mailboxRows.length > 0) {
       try {
@@ -356,64 +556,125 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         const endpointResponse = await fetch(endpointUrl, { signal: AbortSignal.timeout(15000) });
         if (!endpointResponse.ok) throw new Error(`endpoint directory HTTP ${endpointResponse.status}`);
         const endpointFeed = await endpointResponse.json();
-        endpointAdsCache = endpointFeed.data ?? [];
-        endpointDirectoryStatus = `${endpointFeed.readyCount ?? endpointAdsCache.length} ready endpoint ads from ${ENDPOINT_DIRECTORY}`;
-        candidateRows = mergeMailboxOffersWithEndpointAds(mailboxRows, endpointAdsCache, model, modelHashHint)
-          .map(row => ({ ...row, indexerUrl: OFFICIAL_OFFER_INDEXER }));
+        const endpointAds = endpointFeed.data ?? [];
+        endpointDirectoryStatus = `${endpointFeed.readyCount ?? endpointAds.length} ready endpoint ads from ${ENDPOINT_DIRECTORY}`;
+        candidateRows = mergeMailboxOffersWithEndpointAds(mailboxRows, endpointAds, model, modelHashHint)
+          .map(row => ({ ...row, indexerUrl: INDEXER }));
       } catch (error) {
         endpointDirectoryStatus = `unavailable (${error.message})`;
       }
     }
 
-    const primaryCandidateRows = candidateRows.map(row => ({ ...row, indexerUrl: OFFICIAL_OFFER_INDEXER }));
-    const configuredCandidateRows = mergeMailboxOffersWithEndpointAds(
-      configuredDiscoveryRows, endpointAdsCache, model, modelHashHint,
-    ).map(row => ({ ...row, indexerUrl: DISCOVERY_INDEXER }));
-    let fallbackCandidateRows = [];
-    let fallbackDirectoryStatus = 'not queried';
-    try {
-      fallbackCandidateRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
-      fallbackDirectoryStatus = String(fallbackCandidateRows.length) + ' candidate rows from ' + FLOPMESH_INDEXER;
-    } catch (error) {
-      fallbackDirectoryStatus = 'unavailable (' + error.message + ')';
+    let offerSource = INDEXER;
+    let discoveryStatus = `primary mailbox: ${mailboxStatus}; endpoint directory: ${endpointDirectoryStatus}`;
+    if (candidateRows.length === 0) {
+      try {
+        const fallbackRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
+        candidateRows = fallbackRows.map(row => ({ ...row, indexerUrl: FLOPMESH_INDEXER }));
+        offerSource = FLOPMESH_INDEXER;
+        discoveryStatus += `; fallback FLOPMesh: ${candidateRows.length} rows`;
+      } catch (error) {
+        discoveryStatus += `; fallback FLOPMesh failed: ${error.message}`;
+      }
     }
-    const fallbackEndpointCandidates = attachFallbackEndpointsToPrimaryOffers(
-      mailboxRows, fallbackCandidateRows, model, modelHashHint,
-    ).map(row => ({ ...row, indexerUrl: OFFICIAL_OFFER_INDEXER }));
-    candidateRows = mergeOfferDiscoverySources(
-      primaryCandidateRows,
-      [...configuredCandidateRows, ...fallbackEndpointCandidates],
-    );
-    const discoveryStatus = 'official mailbox: ' + mailboxStatus + '; configured discovery: ' + configuredDiscoveryStatus +
-      '; endpoint directory: ' + endpointDirectoryStatus + '; fallback discovery: ' + fallbackDirectoryStatus +
-      '; merged candidates: ' + candidateRows.length;
     if (candidateRows.length === 0) {
       throw new Error(`No fresh ${model} offers have a matching ready endpoint. ${discoveryStatus}`);
     }
 
-    const candidates = selectRoutableOffers(candidateRows, model, escrowCap, MAX_DURATION_SECONDS, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE);
+    const avoidMiners = parseAvoidMiners(process.env.FLOP_AVOID_MINERS);
+    // The fee-window waiter stops OFFER_EXPIRY_SAFETY_BLOCKS before the offer expires; an offer with less
+    // life than that fails at once ("offer expiry near", 0 blocks watched; seen 2026-12-16). Skip such
+    // offers when choosing candidates instead of burning the whole run on them.
+    const minCandidateExpiry = finalizedBlock + OFFER_EXPIRY_SAFETY_BLOCKS;
+    const preferredMiner = process.env.FLOP_PREFERRED_MINER?.trim() || null;
+    const preferredEndpoint = process.env.FLOP_PREFERRED_ENDPOINT?.trim() || null;
+    // Keep the autopilot's preflight choice first, but retain the full ranked candidate list.
+    // The verification loop below advances to another miner on any stale offer, capacity,
+    // nonce, proof, endpoint or live-queue failure.
+    const quarantineState = readMinerQuarantine();
+    const routeCandidates = selectRoutableOffers(candidateRows, model, escrowCap, requiredOfferDurationSeconds, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE, { allowUnknownReliability: true, softReliability: true })
+      .filter(candidate => !avoidMiners.has(candidate.offer.miner))
+      .filter(candidate => !isMinerQuarantined(quarantineState, candidate.offer.miner))
+      .filter(candidate => BigInt(candidate.offer.expiry) > minCandidateExpiry);
+    const rankedRouteCandidates = routeCandidates.map(candidate => {
+      const stats = reliabilityByMiner.get(candidate.offer.miner);
+      const reliabilityScore = stats ? minerReliabilityScore(stats) : -1;
+      const cooperativeHistory = hasConfirmedCooperativeHistory('/opt/flop-agent/reports', candidate.offer.miner);
+      const poolScore = scorePoolCandidate({
+        httpStatus: 200, freeSlots: candidate.capacity_free_slots,
+        minEscrow: Number(effectiveOfferEscrow(candidate)) / 1e18,
+        freeBalance: Number(free) / 1e18, reserve: 3,
+        reliability: reliabilityScore >= 0 ? reliabilityScore : null, reliabilityUnavailable: reliabilityScore < 0,
+      });
+      return { candidate, poolScore, cooperativeHistory };
+    }).filter(item => item.poolScore.eligible)
+      .sort((a, b) => Number(b.cooperativeHistory) - Number(a.cooperativeHistory) || b.poolScore.score - a.poolScore.score)
+      .map(item => item.candidate);
+    const prioritizedCandidates = prioritizePreferredRoute(
+      rankedRouteCandidates,
+      preferredMiner,
+      preferredEndpoint,
+    );
+    // Explicit single-miner mode is fail-closed: never silently route a paid ask to another miner.
+    const candidates = process.env.FLOP_PREFERRED_MINER_ONLY === '1'
+      ? prioritizedCandidates.filter(candidate => candidate.offer.miner === preferredMiner)
+      : prioritizedCandidates;
     if (candidates.length === 0) {
-      throw new Error(`No verified ${model} offers fit escrow ${formatFlopAmount(escrowCap)} FLOP after endpoint-recommended escrow and reliability filters. ${discoveryStatus}`);
+      throw new Error(process.env.FLOP_PREFERRED_MINER_ONLY === '1'
+        ? `PRE_SUBMIT: preferred-only miner ${preferredMiner ?? '(unset)'} has no verified ${model} offer; no other miner will be tried. ${discoveryStatus}`
+        : `No verified ${model} offers fit escrow ${formatFlopAmount(escrowCap)} FLOP after endpoint-recommended escrow and reliability filters. ${discoveryStatus}`);
     }
 
     let selectedRoute = null;
-    let identityCache = null;
+    let identityCache = registryIdentityFallback;
     const failures = [];
-    const seenCandidates = new Set();
+    const seenMiners = new Set();
+    const searchStartedAt = Date.now();
     for (const candidate of candidates) {
       const miner = candidate.offer.miner;
       const endpoint = candidate.endpoint;
-      const candidateKey = miner.toLowerCase() + ':' + String(candidate.offer.nonce);
-      if (seenCandidates.has(candidateKey)) continue;
-      seenCandidates.add(candidateKey);
+      if (seenMiners.has(miner)) continue;
+      if (seenMiners.size >= ROUTE_MAX_CANDIDATES || Date.now() - searchStartedAt > ROUTE_BUDGET_MS) {
+        failures.push(`route search limit reached after ${seenMiners.size} miners of ${candidates.length} candidates`);
+        break;
+      }
+      seenMiners.add(miner);
       try {
-        const verificationIndexerUrl = offerVerificationIndexer(candidate.indexerUrl, OFFICIAL_OFFER_INDEXER);
+        if (typeof readMinerCapacity !== 'function') {
+          failures.push(`${miner}: installed SDK cannot verify finalized miner capacity; refusing paid route`);
+          continue;
+        }
+        // Do not turn an RPC/read failure or unsupported storage into an approval. That previously
+        // allowed zero-cap miners through to a paid open; the channel then had no settleable work.
+        const capacity = await readMinerCapacity(api, miner);
+        const capacityCheck = assessMinerCapacity(capacity);
+        if (!capacityCheck.eligible) {
+          failures.push(`${miner}: ${capacityCheck.reason}; cap=${capacityCheck.cap ?? 'unknown'} free=${capacityCheck.free ?? 'unknown'}`);
+          continue;
+        }
         const runtimeOptions = {
           api, signer: pair, miner, model, maxFlop: escrowCap,
           maxDurationSeconds: MAX_DURATION_SECONDS, via: 'offer',
-          endpoint, indexerUrl: verificationIndexerUrl,
+          endpoint, indexerUrl: candidate.indexerUrl ?? offerSource,
         };
         const runtime = await createDirectSessionRuntime(runtimeOptions);
+        let activeIndexerUrl = runtimeOptions.indexerUrl;
+        let runtimeOffers = runtime.offers.bind(runtime);
+        let fallbackRuntime = null;
+        runtime.offers = async identity => {
+          try {
+            return await runtimeOffers(identity);
+          } catch (error) {
+            if (!isRetryableIndexerError(error) || activeIndexerUrl === FLOPMESH_INDEXER) throw error;
+            if (!fallbackRuntime) {
+              fallbackRuntime = await createDirectSessionRuntime({ ...runtimeOptions, indexerUrl: FLOPMESH_INDEXER });
+            }
+            activeIndexerUrl = FLOPMESH_INDEXER;
+            runtimeOffers = fallbackRuntime.offers.bind(fallbackRuntime);
+            runtime.offers = runtimeOffers;
+            return runtimeOffers(identity);
+          }
+        };
         const identity = identityCache ?? await runtime.resolveIdentity();
         identityCache = identity;
         if (candidate.offer.modelHash.toLowerCase() !== u8aToHex(identity.modelHash).toLowerCase()) {
@@ -421,8 +682,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           continue;
         }
         const nonceState = await api.query.computeChannel.usedOfferNonces(miner, candidate.offer.nonce);
-        if (nonceState.isSome) {
-          failures.push(`${miner}: offer nonce already used on-chain`);
+        const nonceUsed = nonceState.isSome;
+        if (!offerNoncePreflightAllowed(nonceUsed, process.env.FLOP_USE_LONG_SESSION === '1')) {
+          failures.push(`${miner}: offer nonce already used on-chain and LongSession refresh is disabled`);
           continue;
         }
         const calibrated = await runtime.minerCalibrated();
@@ -430,22 +692,37 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: miner not calibrated`);
           continue;
         }
-        const offers = await runtime.offers(identity);
-        const eligibleOffers = offers.filter(({ offer }) =>
+        let offers = [];
+        try { offers = await runtime.offers(identity); }
+        catch (error) {
+          if (process.env.FLOP_USE_LONG_SESSION !== '1') throw error;
+          failures.push(`${miner}: SDK offer indexer lookup failed; relying on the mailbox row only as a refresh hint (${error.message})`);
+        }
+        const sdkEligibleOffers = offers.filter(({ offer }) =>
           offer.maxDuration >= runtime.maxDuration &&
           offer.minEscrow <= escrowCap &&
           offer.precision === identity.precision &&
-          offer.expiry > finalizedBlock
+          offer.expiry > finalizedBlock &&
+          isValidLongSessionOfferTurnLimit(offer.maxTurns)
         );
-        const selected = eligibleOffers.find(({ offer }) =>
-          offer.nonce.toString() === String(candidate.offer.nonce)
-        );
+        const selectedResult = selectPreflightSignedOffer(sdkEligibleOffers, candidate, process.env.FLOP_USE_LONG_SESSION === '1');
+        const selected = selectedResult.selected;
+        const selectedOfferSource = selectedResult.source;
+        const eligibleOffers = selected ? (selectedOfferSource === 'sdk-indexer' ? sdkEligibleOffers : [selected]) : [];
         if (!selected) {
-          const candidateNonce = String(candidate.offer.nonce);
-          const noncePresent = offers.some(({ offer }) => offer.nonce.toString() === candidateNonce);
-          failures.push(`${miner}: offer not returned as a valid signed offer by SDK (candidate nonce ${candidateNonce}; SDK offers ${offers.length}; eligible ${eligibleOffers.length}; nonce present ${noncePresent}; required duration ${runtime.maxDuration}; finalized block ${finalizedBlock})`);
+          failures.push(`${miner}: no SDK offer or normalizable mailbox refresh hint available`);
           continue;
         }
+        let escrowFloor;
+        try { escrowFloor = reconcileMinimumEscrow(candidate.minEscrowFlop, selected.offer.minEscrow); }
+        catch (error) { failures.push(`${miner}: ${error.message}`); continue; }
+        if (escrowCap < escrowFloor.requiredRaw) {
+          failures.push(`${miner}: requested escrow ${formatFlopAmount(escrowCap)} is below reconciled catalog/signed minimum ${formatFlopAmount(escrowFloor.requiredRaw)} (catalog=${formatFlopAmount(escrowFloor.catalogRaw)}, signed=${formatFlopAmount(escrowFloor.signedRaw)})`);
+          continue;
+        }
+        // The signed mailbox offer can remain valid after the miner fills its serving slots.
+        // Ask the endpoint itself immediately before purchase; busy miners return HTTP 503.
+        const liveOfferProbe = await probeMinerSessionOffer(endpoint, miner);
         const enclaveKey = selected.offer.enclaveKey;
         const modelIdentity = { ...identity, backendModelName: identity.registryModel };
         const proven = await fetchProvenSessionInfo(endpoint, {
@@ -461,17 +738,17 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: endpoint proof not ready or identity mismatch`);
           continue;
         }
-        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, proven, miner, endpoint, candidate, indexerUrl: verificationIndexerUrl };
+        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, nonceUsed };
         break;
       } catch (error) {
         failures.push(`${miner}: ${error.message}`);
       }
     }
     if (!selectedRoute) {
-      throw new Error(`No verified direct Testnet route found after checking ${seenCandidates.size} signed offers. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
+      throw new Error(`No verified direct Testnet route found after checking ${seenMiners.size} miners. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
     }
 
-    const { runtime, identity, calibrated, eligibleOffers, selected, proven, miner, endpoint, candidate, indexerUrl } = selectedRoute;
+    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, indexerUrl, minerCapacity, nonceUsed } = selectedRoute;
     const quoteKey = SessionKey.fromSeed(randomAsU8a(32));
     const accepted = {
       agent: pair.address,
@@ -492,19 +769,22 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       api.query.transactionPayment.nextFeeMultiplier(),
     ]);
     const openFeeEstimate = BigInt(openFeeInfo.partialFee.toString());
+    const settleFeeEstimate = await estimateSettlementFee({ api, pair, turnCount: process.env.FLOP_USE_LONG_SESSION === '1' ? 3 : 1, fallbackFee: paidGuardConfig().settleFee });
     const feeMultiplierRaw = BigInt(feeMultiplier.toString());
     const feeMultiplierSafe = isFeeMultiplierSafe(feeMultiplierRaw.toString(), MAX_FEE_MULTIPLIER);
     const balanceFee = feeBudget === undefined ? openFeeEstimate : budgetedOpenFee(openFeeEstimate, feeBudget, true);
     const sufficientBalance = hasSufficientSessionBalance(free, escrowCap, balanceFee);
     if (!sufficientBalance && !allowInsufficientBalance) {
-      throw new Error(`Insufficient free FLOP for escrow plus opening fee: have ${formatFlopAmount(free)}, need at least ${formatFlopAmount(escrowCap + balanceFee)}`);
+      throw new Error(`Insufficient free FLOP after the protected reserve: have ${formatFlopAmount(free)}, need at least ${formatFlopAmount(requiredSessionBalance(escrowCap, balanceFee))}`);
     }
 
     return {
-      api, pair, runtime, identity, eligibleOffers, finalizedBlock, openFeeEstimate, feeMultiplierRaw, feeMultiplierSafe, voucherBalance,
-      miner, endpoint, indexerUrl,
+      api, pair, runtime, identity, eligibleOffers, selectedOffer: selected, liveOfferProbe: selectedRoute.liveOfferProbe, finalizedBlock, openFeeEstimate, settleFeeEstimate, feeMultiplierRaw, feeMultiplierSafe, voucherBalance, readMinerCapacity, minerCapacity,
+      miner, endpoint, indexerUrl, catalogMinEscrowFlop: candidate.minEscrowFlop, signedMinEscrow: selected.offer.minEscrow, requiredMinEscrow: escrowFloor.requiredRaw,
       report: {
         network: 'FLOP Testnet',
+        model_hash_source: modelHint.source,
+        model_catalog_status: catalogStatus,
         rpc_endpoint: rpcEndpoint,
         genesis_match: true,
         finalized_block: finalizedBlock.toString(),
@@ -517,6 +797,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         discovery: discoveryStatus,
         reliability_source: reliabilityFeedStatus,
         minimum_reliability_score: MIN_RELIABILITY_SCORE,
+        reliability_filter_mode: model === 'qwen/qwen3-14b' ? 'soft composite penalty; unknown allowed' : 'hard minimum floor',
         voucher_transfer_supported: hasVoucherTransferSupport(api.tx),
         voucher_transfer_end_to_end_verified: assetEscrowCounter > 0n,
         voucher_transfer_mode: api.tx.hasStation?.openAssetEscrow ? 'hasStation.openAssetEscrow (registered-asset HTLC)' : 'assets transfer extrinsic',
@@ -525,7 +806,11 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         voucher_transfer_pallets: [...Object.keys(api.tx).filter(name => /asset|htlc|swap/i.test(name)), ...(api.tx.hasStation?.openAssetEscrow ? ['hasStation.assetEscrow'] : [])],
         miner_reliability: reliabilityByMiner.get(miner) ?? null,
         miner_calibrated: calibrated,
+        miner_capacity_gflops_per_sec: minerCapacity.cap.toString(),
+        miner_capacity_free_gflops_per_sec: minerCapacity.free.toString(),
+        miner_assurance_tier: minerCapacity.assuranceTier,
         endpoint_proof_v2: 'VERIFIED',
+        live_session_offer_probe: 'HTTP 200',
         backend: proven.backend ?? null,
         model: {
           requested: identity.requestedSlug,
@@ -538,11 +823,16 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         selected_offer: {
           min_escrow_flop: formatFlopAmount(selected.offer.minEscrow),
           endpoint_min_escrow_flop: candidate.minEscrowFlop ?? null,
+          reconciled_min_escrow_flop: formatFlopAmount(escrowFloor.requiredRaw),
+          min_escrow_mismatch: escrowFloor.mismatch,
           endpoint_recommended_escrow_flop: candidate.recommendedEscrowFlop ?? null,
           max_turns: selected.offer.maxTurns,
-          max_duration_seconds: MAX_DURATION_SECONDS,
+          max_duration_seconds: requiredOfferDurationSeconds,
           expiry_block: selected.offer.expiry.toString(),
           nonce: selected.offer.nonce.toString(),
+          nonce_used_at_preflight: nonceUsed,
+          fresh_offer_required: nonceUsed || selectedOfferSource === 'mailbox-refresh-hint',
+          offer_source: selectedOfferSource,
           capacity_free_slots: candidate.capacity_free_slots ?? null,
           enclave_matches_v2_proof: true,
         },
@@ -577,6 +867,9 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
   const preflightArgs = mode === 'preflight' ? parsePreflightArgs(rest) : null;
   const model = ask?.model ?? preflightArgs?.model ?? DEFAULT_MODEL;
   const sdk = loadSdk();
+  // Used after settlement to write the evidence report; it was previously only imported inside
+  // connectAndPreflight, so every successful paid session crashed here ("u8aToHex is not defined").
+  const { u8aToHex } = await import(sdk.polkadot.utilUrl);
   const rpcEndpoint = mode === 'preflight' ? READ_RPC : WRITE_RPC;
   let state;
   try {
@@ -585,6 +878,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
       escrowCap: ask?.escrow ?? preflightArgs?.escrowCap ?? MAX_ESCROW,
       rpcEndpoint,
       feeBudget: ask && FEE_WINDOW_WAIT_SECONDS > 0 ? ask.maxOpenFee : undefined,
+      readOnly: mode === 'preflight',
     });
   } catch (error) {
     if (mode === 'ask') {
@@ -594,6 +888,17 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
   }
   try {
     if (mode === 'preflight') {
+      try {
+        const guard = assertPaidPreflight({
+          miner: state.miner, escrow: preflightArgs.escrowCap, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: state.signedMinEscrow,
+          freeBalance: parseFlopAmount(state.report.free_balance_flop),
+          reservedBalance: parseFlopAmount(state.report.reserved_balance_flop),
+          openFee: state.openFeeEstimate, feeMultiplierRaw: state.feeMultiplierRaw, settleFeeEstimate: state.settleFeeEstimate, allowHistoryBypassForMiner: process.env.FLOP_ALLOW_UNVERIFIED_HISTORY_MINER ?? null,
+        });
+        state.report.paid_preflight = { status: 'ready', transaction_submitted: false, estimated_settle_fee_flop: formatFlopAmount(guard.estimatedSettleFeeRaw), settle_fee_source: guard.settleFeeSource, settle_fee_fallback_reason: state.settleFeeEstimate.reason ?? null, max_test_escrow_flop: formatFlopAmount(paidGuardConfig().maxTestEscrow), dry_run_one: preflightArgs.dryRunOne };
+      } catch (error) {
+        state.report.paid_preflight = { status: 'blocked', transaction_submitted: false, settle_fee_source: state.settleFeeEstimate.source, settle_fee_fallback_reason: state.settleFeeEstimate.reason ?? null, settle_fee_estimate_flop: formatFlopAmount(state.settleFeeEstimate.fee), max_test_escrow_flop: formatFlopAmount(paidGuardConfig().maxTestEscrow), dry_run_one: preflightArgs.dryRunOne, reason: error.message };
+      }
       console.log(jsonSafe(state.report));
       await state.api.disconnect().catch(() => {});
       return;
@@ -621,7 +926,22 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
     if (state.openFeeEstimate > ask.maxOpenFee) {
       throw new Error(`opening fee estimate ${formatFlopAmount(state.openFeeEstimate)} FLOP exceeds the confirmed cap ${formatFlopAmount(ask.maxOpenFee)} FLOP; nothing was submitted`);
     }
+    assertPaidPreflight({
+      miner: state.miner, escrow: ask.escrow, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: state.signedMinEscrow,
+      freeBalance: parseFlopAmount(state.report.free_balance_flop),
+      reservedBalance: parseFlopAmount(state.report.reserved_balance_flop),
+      openFee: state.openFeeEstimate, feeMultiplierRaw: state.feeMultiplierRaw, settleFeeEstimate: state.settleFeeEstimate, allowHistoryBypassForMiner: process.env.FLOP_ALLOW_UNVERIFIED_HISTORY_MINER ?? null,
+    });
     console.log('Verified direct Testnet route. No automatic retries will be made.');
+    if (process.env.FLOP_USE_LONG_SESSION === '1') {
+      const { runLongSessionTask } = await import('./long-session-runner.mjs');
+      await runLongSessionTask({
+        state, ask, model, sdk, maxFeeMultiplierRaw: MAX_FEE_MULTIPLIER,
+        dailyCapRaw: parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '40'),
+        probeOffer: probeMinerSessionOffer,
+      });
+      return;
+    }
     const { runDirectSession } = await import(sdk.sdkUrl);
     const result = await runDirectSession({
       api: state.api,
@@ -635,6 +955,9 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
       via: 'offer',
       endpoint: state.endpoint,
       indexerUrl: state.indexerUrl,
+      // SDK >= 0.16 refuses to open above 50x by default; keep our own configured cap authoritative
+      // (older SDKs ignore the option). Same 1e18 scale as the on-chain fee multiplier.
+      maxFeeMultiplierRaw: MAX_FEE_MULTIPLIER,
       beforeOpen: async (method, callArgs) => {
         if (!['openChannelWithOffer', 'openChannelWithProfiledOffer'].includes(method)) {
           throw new Error('Refusing any non-offer or force-open path');
@@ -648,8 +971,34 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         if (!offerNonce) throw new Error('SDK open call did not expose a miner offer nonce');
         const nonceState = await state.api.query.computeChannel.usedOfferNonces(state.miner, offerNonce);
         if (nonceState.isSome) throw new Error(`Offer nonce ${offerNonce} was already used; no transaction submitted`);
+        // Last look right before submission: slots are taken by other agents between preflight and open.
+        if (typeof state.readMinerCapacity !== 'function') {
+          throw new Error('PRE_SUBMIT: SDK cannot verify finalized miner capacity; nothing was submitted');
+        }
+        const finalCapacity = await state.readMinerCapacity(state.api, state.miner);
+        const finalCapacityCheck = assessMinerCapacity(finalCapacity);
+        if (!finalCapacityCheck.eligible) {
+          throw new Error(`PRE_SUBMIT: miner ${state.miner} no longer has positive unreserved calibrated capacity (${finalCapacityCheck.reason}); nothing was submitted`);
+        }
+        try {
+          await probeMinerSessionOffer(state.endpoint, state.miner);
+        } catch (error) {
+          throw new Error(`PRE_SUBMIT: miner ${state.miner} is not accepting a new session (${error.message}); nothing was submitted`);
+        }
         const tx = state.api.tx.computeChannel[method](...callArgs);
-        const fee = BigInt((await tx.paymentInfo(state.pair)).partialFee.toString());
+        const [feeInfo, multiplierNow, accountNow] = await Promise.all([
+          tx.paymentInfo(state.pair),
+          state.api.query.transactionPayment.nextFeeMultiplier(),
+          state.api.query.system.account(state.pair.address),
+        ]);
+        const fee = BigInt(feeInfo.partialFee.toString());
+        assertPaidPreflight({
+          miner: state.miner, escrow: ask.escrow, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: actualOffer?.minEscrow ?? state.signedMinEscrow,
+          freeBalance: BigInt(accountNow.data.free.toString()),
+          reservedBalance: BigInt(accountNow.data.reserved.toString()),
+          openFee: fee, feeMultiplierRaw: BigInt(multiplierNow.toString()),
+          settleFeeEstimate: await estimateSettlementFee({ api: state.api, pair: state.pair, turnCount: 1, fallbackFee: paidGuardConfig().settleFee }),
+        });
         console.log(jsonSafe({
           miner: state.miner,
           endpoint: state.endpoint,

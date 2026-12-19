@@ -1,21 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, clampAutopilotEscrowCap } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
 const STATE_FILE = '/root/.flop/direct-auto-state.json';
-const MODELS = (process.env.FLOP_AUTO_MODELS ?? 'qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-1.7b').split(',').map(value => value.trim()).filter(Boolean);
-// Vouchers equal the settled escrow while the opening fee is per session, so one large session
-// beats several small ones. Clamp the auto cap to the direct-ask hard cap to prevent config drift.
-const ESCROW_CAP = clampAutopilotEscrowCap(
-  parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '5'),
-  parseFlopAmount(process.env.FLOP_MAX_ESCROW ?? '5'),
-);
+const IGNORED_OPEN_CHANNELS = parseIgnoredOpenChannels(process.env.FLOP_IGNORE_OPEN_CHANNELS);
+const MODELS = (process.env.FLOP_AUTO_MODELS ?? 'qwen/qwen3-4b,qwen/qwen3-1.7b').split(',').map(value => value.trim()).filter(Boolean);
+// Post-runtime-1014057 Agent Vouchers track verified aggregate G_n, not escrow size.
+// Escrow is only the spend ceiling; long-session metering must determine the useful session size.
+const ESCROW_CAP = parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '5');
 // `let`: raised to the keepalive caps for one run when the faucet needs a settled spend.
 let MAX_OPEN_FEE = parseFlopAmount(process.env.FLOP_MAX_OPEN_FEE ?? '0.09');
-let MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '2.5');
+let MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '1000000');
 // Faucet keepalive: the next refill requires a settled spend after the last grant. If none happened
 // within FLOP_KEEPALIVE_AFTER_HOURS, accept a pricier fee window once so the daily refill keeps flowing.
 // Disabled unless FLOP_KEEPALIVE_MAX_OPEN_FEE is set.
@@ -25,9 +23,16 @@ const KEEPALIVE_AFTER_MS = Number(process.env.FLOP_KEEPALIVE_AFTER_HOURS ?? '6')
 const FAUCET_STATE_FILE = '/root/.flop/agent-claim-state.json';
 const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS ?? '0');
 const WAIT_FOR_FEE_WINDOW = Number.isInteger(FEE_WINDOW_WAIT_SECONDS) && FEE_WINDOW_WAIT_SECONDS > 0;
-const RESERVE = parseFlopAmount('0.5');
+// Keep a fixed operating float, while the rest of the free balance remains available
+// for verified inference. The cap is calculated from the live fee quote on every run.
+const RESERVE = parseFlopAmount(process.env.FLOP_AUTO_RESERVE ?? '3');
 const DAILY_CAP = parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '10.1');
-const TIMEOUT_MS = (25 * 60 + (WAIT_FOR_FEE_WINDOW ? FEE_WINDOW_WAIT_SECONDS : 0)) * 1000;
+// The chain SLA is block-based, not wall-clock based. During the 2026-12-18 incident
+// 3,596 SLA blocks took materially longer than the nominal 20-minute channel duration.
+// Keep the child alive long enough to execute the SDK's own on-chain timeout/refund path.
+const SESSION_WALL_TIMEOUT_MULTIPLIER = 10;
+const TIMEOUT_MS = Math.max(25 * 60_000, 1200 * SESSION_WALL_TIMEOUT_MULTIPLIER * 1000) +
+  (WAIT_FOR_FEE_WINDOW ? FEE_WINDOW_WAIT_SECONDS * 1000 : 0);
 const AGENT_ADDRESS = process.env.FLOP_AGENT_ADDRESS ?? '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
 const EXPLORER_CHANNELS_URL = 'https://testnet.flopscan.io/api/compute-channels?agent=';
 const PROMPT = 'Write a detailed technical explanation of how an autonomous inference marketplace can route requests among independent GPU miners. Cover signed offers, endpoint proof, calibration, model identity, latency, reliability scoring, escrow, cooperative settlement, and safe failover. Use clear sections and concrete examples. Use the full available response budget.';
@@ -47,9 +52,9 @@ function readState() {
   return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
 }
 
-function runNode(args, timeoutMs) {
+function runNode(args, timeoutMs, envOverrides = {}) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, args, { cwd: ROOT, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, args, { cwd: ROOT, env: { ...process.env, ...envOverrides }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -63,8 +68,12 @@ function runNode(args, timeoutMs) {
     child.stderr.on('data', chunk => { stderr += chunk.toString(); });
     child.on('error', error => finish({ code: null, error: error.message, stdout, stderr }));
     child.on('close', code => finish({ code, stdout, stderr }));
+    // A child stuck in an RPC call or a socket read may ignore SIGTERM; give it 5 s and then SIGKILL.
+    // (2026-12-16: a timed-out run left an OPEN channel because the killed child never closed it.)
     const timer = setTimeout(() => {
       child.kill('SIGTERM');
+      const hard = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000);
+      hard.unref();
       finish({ code: null, timedOut: true, stdout, stderr });
     }, timeoutMs);
   });
@@ -124,23 +133,23 @@ async function fetchAgentChannels() {
   } catch { return null; }
 }
 
-// Clears an old running/manual-reconcile state only when the explorer shows no open channel,
-// so one ambiguous run can no longer stall the autopilot for days.
+// Clears an old running/manual-reconcile state only when no non-ignored open channel remains;
+// explicitly allowlisted legacy channels stay untouched and all other open channels remain blocking.
 async function autoReconcile(previous, now) {
   if (!previous || !['running', 'pending', 'manual_reconcile_required'].includes(previous.status)) return previous;
   const channels = await fetchAgentChannels();
-  const verdict = canAutoReconcile(previous, channels, now);
+  const verdict = canAutoReconcile(previous, channels, now, 45 * 60 * 1000, IGNORED_OPEN_CHANNELS);
   if (!verdict.ok) return previous;
   const state = {
     ...previous,
     status: 'blocked',
     failureClass: 'auto_reconciled',
-    reason: 'stale ' + previous.status + ' state cleared: explorer shows no open channel for this wallet',
+    reason: 'stale ' + previous.status + ' state cleared: explorer shows no non-ignored open channel for this wallet',
     reconciledAt: now,
     lastAttemptAt: 0,
   };
   writeState(state);
-  console.log(JSON.stringify({ status: 'auto_reconciled', previousStatus: previous.status, channelsChecked: channels.length }));
+  console.log(JSON.stringify({ status: 'auto_reconciled', previousStatus: previous.status, channelsChecked: channels.length, ignoredLegacyChannels: IGNORED_OPEN_CHANNELS }));
   return state;
 }
 
@@ -163,10 +172,44 @@ async function faucetKeepaliveNeeded(now) {
   return settledAfter ? { needed: false, reason: 'settled_after_grant_explorer' } : { needed: true, reason: 'no_settled_spend_since_grant', grantAt };
 }
 
+const MAX_FINALIZED_LAG_BLOCKS = Number(process.env.FLOP_MAX_FINALIZED_LAG_BLOCKS ?? '150');
+
+async function networkHeadReference() {
+  try {
+    const response = await fetch('https://testnet.flopscan.io/api/stats', { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return null;
+    const head = Number((await response.json())?.latestBlockNumber);
+    return Number.isSafeInteger(head) && head > 0 ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+// The public RPC is load-balanced over nodes that can trail by hundreds of blocks; a stale read showed
+// 0.5 FLOP right after a 19 FLOP grant and the autopilot concluded "no budget". Re-run the read-only
+// status when its finalized block trails the network head. No transaction is involved.
+async function runFreshStatus(model) {
+  let run;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    run = await runNode(['agent.mjs', 'direct-status', model], 120_000);
+    if (run.code !== 0) return run;
+    let parsed;
+    try { parsed = latestPreflight(run.stdout); } catch { return run; }
+    const reference = await networkHeadReference();
+    if (reference === null || !isNodeStale(Number(parsed.finalized_block), reference, MAX_FINALIZED_LAG_BLOCKS)) return run;
+    await new Promise(resolve => setTimeout(resolve, 4000));
+  }
+  return run;
+}
+
 async function main() {
   fs.mkdirSync(REPORT_DIR, { recursive: true, mode: 0o700 });
   const now = Date.now();
   const previous = await autoReconcile(readState(), now);
+  // Miners that rejected an open recently are excluded from route search (read by direct-testnet.mjs).
+  const avoidNow = activeAvoidMiners(previous?.avoidMiners, now);
+  const configuredAvoid = parseAvoidMiners(process.env.FLOP_AVOID_MINERS);
+  process.env.FLOP_AVOID_MINERS = [...new Set([...configuredAvoid, ...Object.keys(avoidNow)])].join(',');
   const probeDecision = directAutoProbeDecision(previous, now);
   if (!probeDecision.run) {
     console.log(JSON.stringify({
@@ -190,7 +233,7 @@ async function main() {
     MAX_FEE_MULTIPLIER = parseFlopAmount(KEEPALIVE_MAX_FEE_MULTIPLIER);
     process.env.FLOP_MAX_FEE_MULTIPLIER = KEEPALIVE_MAX_FEE_MULTIPLIER; // inherited by direct-ask
   }
-  console.log(JSON.stringify({ policy: keepalive.needed ? 'faucet_keepalive' : 'cheap_window', reason: keepalive.reason, maxOpenFeeFlop: formatFlopAmount(MAX_OPEN_FEE), maxFeeMultiplier: formatFlopAmount(MAX_FEE_MULTIPLIER), maxEscrowFlop: formatFlopAmount(ESCROW_CAP), models: MODELS }));
+  console.log(JSON.stringify({ policy: keepalive.needed ? 'faucet_keepalive' : 'cheap_window', reason: keepalive.reason, maxOpenFeeFlop: formatFlopAmount(MAX_OPEN_FEE), maxFeeMultiplier: formatFlopAmount(MAX_FEE_MULTIPLIER) }));
 
   const spent = dailySuccessfulSpend();
   const failures = [];
@@ -201,7 +244,7 @@ async function main() {
   let observedFeeMultiplier = null;
 
   for (const model of MODELS) {
-    let preflightRun = await runNode(['agent.mjs', 'direct-status', model], 120_000);
+    let preflightRun = await runFreshStatus(model);
     if (preflightRun.code !== 0) {
       failures.push(model + ': ' + (preflightRun.stderr || preflightRun.stdout).slice(-1200));
       continue;
@@ -270,14 +313,14 @@ async function main() {
   }
 
   if (free === null) {
-    const rpcUnavailable = failures.some(value => /RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds/i.test(value));
+    const rpcUnavailable = failures.some(value => isRpcUnavailableText(value));
     const previousFailureEvidence = [
       previous?.detail,
       ...(Array.isArray(previous?.modelFailures) ? previous.modelFailures : []),
     ].filter(Boolean).join('\n');
     const previousFailureClass = typeof previous?.failureClass === 'string'
       ? (previous.failureClass === 'rpc_unavailable' ? 'rpc_unavailable' : null)
-      : (/RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\//i.test(previousFailureEvidence)
+      : (isRpcUnavailableText(previousFailureEvidence)
           ? 'rpc_unavailable' : null);
     const consecutiveRpcFailures = rpcUnavailable
       ? (previousFailureClass === 'rpc_unavailable' ? Math.min(4, Math.max(1, Number(previous?.consecutiveRpcFailures ?? 1)) + 1) : 1)
@@ -427,11 +470,17 @@ async function main() {
     '--confirm-escrow', formatFlopAmount(escrow),
     '--max-open-fee', formatFlopAmount(MAX_OPEN_FEE),
     '--confirm-chain-fees',
-  ], TIMEOUT_MS);
+  ], TIMEOUT_MS, {
+    // Preferred only: direct-ask verifies this route first and falls through to other miners.
+    FLOP_PREFERRED_MINER: preflight.miner,
+    FLOP_PREFERRED_ENDPOINT: preflight.endpoint,
+  });
   const verified = execution.code === 0 ? latestSuccessfulReport(startedAt - 1000) : null;
   if (verified) {
     const state = {
       ...running,
+      miner: verified.report.miner ?? running.miner,
+      endpoint: verified.report.endpoint ?? running.endpoint,
       status: 'success',
       completedAt: Date.now(),
       channelId: verified.report.channel_id,
@@ -445,13 +494,42 @@ async function main() {
   }
 
   const output = `${execution.stdout}\n${execution.stderr}`;
-  const knownPreSubmit = isDefinitelyPreSubmitFailure(output) ||
+  const submittedMiner = extractSubmittedMiner(output);
+  // `1010: Invalid Transaction` from submitAndWatchExtrinsic: the node refused the extrinsic at pool validation
+  // (e.g. a lagging RPC backend), so nothing was included and no fee was charged.
+  // The 1010 text alone is not proof (it could belong to a later extrinsic after a successful open), so it counts
+  // only without a timeout and when the explorer confirms the wallet has no open channel; if the explorer is
+  // unreachable the state stays manual_reconcile_required (fail closed).
+  const rpcRejected = !execution.timedOut && /submitAndWatchExtrinsic[^\n]*1010: Invalid Transaction/.test(output) &&
+    canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0, IGNORED_OPEN_CHANNELS).ok;
+  const knownPreSubmit = rpcRejected || isDefinitelyPreSubmitFailure(output) ||
     /nothing was submitted|no channel was submitted|no live signed offer matches|session offer discovery HTTP 5[0-9]{2}|opening fee estimate .* exceeds|insufficient free FLOP|No verified direct Testnet route|No fresh .* offers/i.test(output);
   const feeWindowMissed = knownPreSubmit && /FEE_WINDOW_MISSED/.test(output);
+  // A dispatch error (`STOP: computeChannel.<Error>`) means the open extrinsic was included but
+  // failed: the chain reverts it, so no channel exists and only the fee was spent. Confirm that with
+  // the explorer before treating it as safe; anything else stays a manual reconcile.
+  const dispatchRejected = !knownPreSubmit && !execution.timedOut && /STOP: computeChannel\.[A-Za-z]+/.test(output);
+  const noChannelCreated = dispatchRejected &&
+    canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0, IGNORED_OPEN_CHANNELS).ok;
+  const safeFailure = knownPreSubmit || noChannelCreated;
+  const capacityRace = safeFailure && /MinerCapacityFullyReserved|D-0542|no live capacity on chain/.test(output);
+  const minerTimedOut = execution.timedOut || isMinerTurnTimeout(output);
+  const avoidMiners = minerTimedOut && submittedMiner
+    ? { ...avoidNow, [submittedMiner]: Date.now() + 2 * 60 * 60_000 }
+    : (capacityRace || noChannelCreated) && (submittedMiner || running.miner)
+      ? { ...avoidNow, [submittedMiner || running.miner]: Date.now() + 20 * 60_000 }
+      : avoidNow;
   const state = {
     ...running,
-    status: knownPreSubmit ? 'blocked' : 'manual_reconcile_required',
-    failureClass: feeWindowMissed ? 'fee_window_missed' : (knownPreSubmit ? 'pre_submit_blocked' : 'ambiguous_paid_operation'),
+    miner: submittedMiner || running.miner,
+    submittedMiner,
+    status: safeFailure ? 'blocked' : 'manual_reconcile_required',
+    failureClass: feeWindowMissed ? 'fee_window_missed'
+      : capacityRace ? 'capacity_race'
+      : noChannelCreated ? 'dispatch_rejected'
+      : rpcRejected ? 'rpc_rejected'
+      : (knownPreSubmit ? 'pre_submit_blocked' : 'ambiguous_paid_operation'),
+    avoidMiners,
     reason: execution.timedOut ? 'execution timeout; reconcile before any retry' : `direct-ask ended without a verified settlement (code ${execution.code})`,
     detail: output.slice(-5000),
     lastAttemptAt: Date.now(),

@@ -9,6 +9,9 @@ export function parseFlopAmount(value) {
   return BigInt(whole) * FLOP_SCALE + BigInt((fraction + '0'.repeat(18)).slice(0, 18));
 }
 
+// Keep at least 3 FLOP free for future fees and withdrawals; the 1 FLOP reserved balance is separate.
+export const AUTO_RESERVE = parseFlopAmount('3');
+
 export function formatFlopAmount(raw) {
   if (typeof raw !== 'bigint' || raw < 0n) throw new Error('raw FLOP amount must be a non-negative bigint');
   const whole = raw / FLOP_SCALE;
@@ -173,6 +176,16 @@ export function settlementIsConfirmed(channelState, settlement) {
     typeof settlement.txHash === 'string' && /^0x[0-9a-f]{64}$/i.test(settlement.txHash);
 }
 
+export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled) {
+  const nonce = String(mailboxRow?.offer?.nonce ?? '');
+  const sdkSelected = (Array.isArray(sdkEligibleOffers) ? sdkEligibleOffers : [])
+    .find(item => String(item?.offer?.nonce ?? '') === nonce);
+  if (sdkSelected) return { selected: sdkSelected, source: 'sdk-indexer' };
+  const mailboxHint = longSessionEnabled ? normalizeMailboxSignedOffer(mailboxRow) : null;
+  const longSessionHint = mailboxHint && isValidLongSessionOfferTurnLimit(mailboxHint.offer.maxTurns) ? mailboxHint : null;
+  return longSessionHint ? { selected: longSessionHint, source: 'mailbox-refresh-hint' } : { selected: null, source: null };
+}
+
 export function minerReliabilityScore(stats) {
   if (!stats) return -1;
   const settled = Math.max(0, Number(stats.settledCount ?? 0));
@@ -198,69 +211,6 @@ export function effectiveOfferEscrow(row) {
   const directoryMin = row.minEscrowFlop == null ? 0n : parseFlopAmount(String(row.minEscrowFlop));
   const recommended = row.recommendedEscrowFlop == null ? 0n : parseFlopAmount(String(row.recommendedEscrowFlop));
   return [offerMin, directoryMin, recommended].reduce((max, value) => value > max ? value : max, 0n);
-}
-
-// Primary mailbox rows take precedence for a given signed offer. FLOPMesh may
-// discover additional candidates, but its listing is never authoritative for signatures.
-export function mergeOfferDiscoverySources(primaryRows, fallbackRows) {
-  const merged = [];
-  const seen = new Set();
-  for (const [source, rows] of [['primary', primaryRows], ['fallback', fallbackRows]]) {
-    if (!Array.isArray(rows)) continue;
-    for (const row of rows) {
-      const miner = String(row?.offer?.miner ?? '').toLowerCase();
-      const nonce = String(row?.offer?.nonce ?? '');
-      const key = miner && nonce ? miner + ':' + nonce : null;
-      if (key && seen.has(key)) continue;
-      if (key) seen.add(key);
-      merged.push({ ...row, discoverySource: row.discoverySource ?? source });
-    }
-  }
-  return merged;
-}
-
-// Reuse a mirror's live endpoint advertisement, but replace its offer and
-// signature with the matching official mailbox row before any SDK verification.
-export function attachFallbackEndpointsToPrimaryOffers(primaryOfferRows, fallbackRows, modelSlug, modelHash) {
-  if (!Array.isArray(primaryOfferRows) || !Array.isArray(fallbackRows)) return [];
-  const expectedHash = String(modelHash).toLowerCase();
-  const routes = new Map();
-  for (const route of fallbackRows) {
-    const offer = route?.offer;
-    const miner = String(offer?.miner ?? '');
-    if (!miner || String(offer.modelHash ?? '').toLowerCase() !== expectedHash ||
-        route.routable !== true || route.capacity_fits !== true ||
-        Number(route.capacity_free_slots ?? 0) <= 0 ||
-        typeof route.endpoint !== 'string' || !route.endpoint.startsWith('https://')) continue;
-    const current = routes.get(miner);
-    if (!current || Number(route.capacity_free_slots) > Number(current.capacity_free_slots)) routes.set(miner, route);
-  }
-  return primaryOfferRows.flatMap(row => {
-    const offer = row?.offer;
-    if (!offer || String(offer.modelHash ?? '').toLowerCase() !== expectedHash) return [];
-    const route = routes.get(String(offer.miner ?? ''));
-    if (!route) return [];
-    return [{
-      ...row,
-      endpoint: route.endpoint,
-      model_slug: modelSlug,
-      routable: true,
-      capacity_fits: true,
-      capacity_free_slots: Number(route.capacity_free_slots),
-      minEscrowFlop: route.minEscrowFlop ?? null,
-      recommendedEscrowFlop: route.recommendedEscrowFlop ?? null,
-      discoverySource: 'fallback_endpoint',
-    }];
-  });
-}
-
-// Signed offer verification must use the official mailbox. Some mirrors do
-// not implement the SDK's miner-filtered /api/session-offers query correctly.
-export function offerVerificationIndexer(_candidateIndexerUrl, authoritativeIndexerUrl) {
-  if (typeof authoritativeIndexerUrl !== 'string' || !authoritativeIndexerUrl.trim()) {
-    throw new Error('authoritative signed-offer verification indexer is required');
-  }
-  return authoritativeIndexerUrl;
 }
 
 export function mergeMailboxOffersWithEndpointAds(offers, endpointAds, modelSlug, modelHash) {
@@ -289,7 +239,7 @@ export function mergeMailboxOffersWithEndpointAds(offers, endpointAds, modelSlug
   });
 }
 
-export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, finalizedBlock, reliabilityByMiner = new Map(), minReliabilityScore = -1) {
+export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, finalizedBlock, reliabilityByMiner = new Map(), minReliabilityScore = -1, { allowUnknownReliability = false, softReliability = false } = {}) {
   if (!Array.isArray(rows)) return [];
   const reliabilityFor = miner => reliabilityByMiner instanceof Map ? reliabilityByMiner.get(miner) : reliabilityByMiner?.[miner];
   return rows.filter(row => {
@@ -297,7 +247,8 @@ export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, fi
       const offer = row?.offer;
       const stats = reliabilityFor(offer?.miner);
       if (stats && (Number(stats.fraudCount ?? stats.fraudUpheld ?? 0) > 0 || Number(stats.disputeCount ?? stats.disputesOpened ?? 0) > 0)) return false;
-      if (minerReliabilityScore(stats) < minReliabilityScore) return false;
+      if (stats && !softReliability && minerReliabilityScore(stats) < minReliabilityScore) return false;
+      if (!stats && !allowUnknownReliability && minReliabilityScore >= 0) return false;
       return row.routable === true && row.capacity_fits === true &&
         typeof row.endpoint === 'string' && row.endpoint.startsWith('https://') &&
         row.model_slug === modelSlug &&
@@ -316,6 +267,27 @@ export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, fi
     if (slotsDelta !== 0) return slotsDelta;
     return Number(b.offer.maxTurns) - Number(a.offer.maxTurns);
   });
+}
+
+export async function collectPartialPages(offsets, fetchPage, batchSize = 4) {
+  if (!Array.isArray(offsets) || typeof fetchPage !== 'function') {
+    throw new TypeError('offsets and fetchPage are required');
+  }
+  if (!Number.isInteger(batchSize) || batchSize < 1) throw new RangeError('batchSize must be a positive integer');
+  const rows = [];
+  const failedOffsets = [];
+  for (let index = 0; index < offsets.length; index += batchSize) {
+    const batch = offsets.slice(index, index + batchSize);
+    const results = await Promise.allSettled(batch.map(offset => fetchPage(offset)));
+    results.forEach((result, batchIndex) => {
+      if (result.status === 'fulfilled') {
+        if (Array.isArray(result.value?.data)) rows.push(...result.value.data);
+      } else {
+        failedOffsets.push(batch[batchIndex]);
+      }
+    });
+  }
+  return { rows, failedOffsets };
 }
 
 export function mergeReliabilityMaps(primary, fallback) {
@@ -347,23 +319,90 @@ export function effectivePreflightEscrow(selectedOffer) {
   return values.reduce((max, value) => value > max ? value : max, 0n);
 }
 
-export function hasSufficientSessionBalance(freeBalance, escrow, openFee) {
-  return freeBalance >= escrow + openFee;
+export function assessMinerCapacity(capacity) {
+  if (!capacity || typeof capacity !== 'object') {
+    return { eligible: false, reason: 'finalized miner capacity is unavailable or unsupported' };
+  }
+  let cap;
+  let free;
+  try {
+    cap = BigInt(capacity.cap ?? 0);
+    free = BigInt(capacity.free ?? 0);
+  } catch {
+    return { eligible: false, reason: 'finalized miner capacity fields are invalid' };
+  }
+  const assuranceTier = String(capacity.assuranceTier ?? '').trim();
+  const normalizedTier = assuranceTier.toLowerCase();
+  if (!['soft', 'hard'].includes(normalizedTier)) {
+    return { eligible: false, reason: `miner assurance tier is ${assuranceTier || 'unknown'}; only recognized SOFT/HARD tiers are accepted`, cap, free, assuranceTier };
+  }
+  if (capacity.fits !== true || cap <= 0n || free <= 0n) {
+    return { eligible: false, reason: capacity.reason ?? 'miner has no positive unreserved calibrated capacity', cap, free, assuranceTier };
+  }
+  return { eligible: true, cap, free, assuranceTier };
 }
 
-export function maxAffordableEscrow({ freeBalance, minEscrow, openFee, reserve, dailySpent, dailyCap, maxEscrow }) {
-  const balanceLimit = freeBalance - openFee - reserve;
+// The autopilot preflight route is a preference, never a lock: a stale, busy or unhealthy
+// miner must not prevent the child from trying the next independently verified candidate.
+export function prioritizePreferredRoute(candidates, preferredMiner, preferredEndpoint) {
+  if (!preferredMiner && !preferredEndpoint) return [...(candidates ?? [])];
+  const rows = [...(candidates ?? [])];
+  const index = rows.findIndex(candidate =>
+    (!preferredMiner || candidate?.offer?.miner === preferredMiner) &&
+    (!preferredEndpoint || candidate?.endpoint === preferredEndpoint));
+  if (index <= 0) return rows;
+  const [preferred] = rows.splice(index, 1);
+  rows.unshift(preferred);
+  return rows;
+}
+
+export function resolveModelHashHint(catalogModel, registryModelHash) {
+  const valid = value => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
+  if (valid(catalogModel?.model_hash)) {
+    return { modelHash: catalogModel.model_hash, source: 'gateway_catalog' };
+  }
+  if (valid(registryModelHash)) {
+    return { modelHash: registryModelHash, source: 'onchain_registry' };
+  }
+  return { modelHash: null, source: null };
+}
+
+export function assessMinerOfferProbe(httpStatus, body) {
+  const status = Number(httpStatus);
+  if (status !== 200) return { eligible: false, reason: `miner /session/offer returned HTTP ${status}` };
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length === 0) {
+    return { eligible: false, reason: 'miner /session/offer returned no signed offer payload' };
+  }
+  return { eligible: true };
+}
+
+export function requiredSessionBalance(escrow, openFee, reserve = AUTO_RESERVE) {
+  for (const value of [escrow, openFee, reserve]) {
+    if (typeof value !== 'bigint' || value < 0n) throw new RangeError('session budget values must be non-negative bigint amounts');
+  }
+  return escrow + openFee + reserve;
+}
+
+export function hasSufficientSessionBalance(freeBalance, escrow, openFee, reserve = AUTO_RESERVE) {
+  return freeBalance >= requiredSessionBalance(escrow, openFee, reserve);
+}
+
+export function feeVolatilityHeadroom(openFee, { minimum = parseFlopAmount('0.05'), rateBps = 200n } = {}) {
+  const fee = BigInt(openFee);
+  if (fee < 0n) throw new RangeError('openFee cannot be negative');
+  const proportional = (fee * BigInt(rateBps) + 9999n) / 10000n;
+  return proportional > minimum ? proportional : minimum;
+}
+
+export function maxAffordableEscrow({ freeBalance, minEscrow, openFee, reserve, dailySpent, dailyCap, maxEscrow, feeHeadroom = null }) {
+  // Keep the 3 FLOP reserve intact and leave a separate fee-volatility margin above
+  // the estimated opening fee. The margin is never borrowed from the protected reserve.
+  const headroom = feeHeadroom === null ? feeVolatilityHeadroom(openFee) : BigInt(feeHeadroom);
+  if (headroom < 0n) throw new RangeError('feeHeadroom cannot be negative');
+  const balanceLimit = freeBalance - openFee - headroom - reserve;
   const dailyLimit = dailyCap - dailySpent;
   const target = [maxEscrow, balanceLimit, dailyLimit].reduce((minimum, value) => value < minimum ? value : minimum);
   return target >= minEscrow ? target : null;
-}
-
-export function clampAutopilotEscrowCap(autopilotCap, directSessionCap) {
-  if (typeof autopilotCap !== 'bigint' || typeof directSessionCap !== 'bigint' ||
-      autopilotCap <= 0n || directSessionCap <= 0n) {
-    throw new Error('autopilot and direct-session escrow caps must be positive bigint values');
-  }
-  return autopilotCap < directSessionCap ? autopilotCap : directSessionCap;
 }
 
 export function calculateAffordablePreflightEscrow({ freeBalance, estimatedOpenFee, reserve, dailySpent, dailyCap, maxEscrow }) {
@@ -387,8 +426,43 @@ export function isFeeMultiplierSafe(rawMultiplier, cap) {
   return BigInt(rawMultiplier) <= cap;
 }
 
+// The public RPC is load-balanced over nodes that can sit hundreds of blocks behind (2026-12-13: a fresh grant
+// was invisible to the agent for a long time). A node is stale when it trails the network head by > maxLag.
+export function isNodeStale(nodeHead, referenceHead, maxLag = 40) {
+  if (referenceHead === null || referenceHead === undefined) return false;
+  const node = Number(nodeHead);
+  const reference = Number(referenceHead);
+  if (!Number.isSafeInteger(node) || !Number.isSafeInteger(reference) || reference <= 0) return false;
+  return reference - node > Number(maxLag);
+}
+
+// Self-contained freshness check: the on-chain timestamp of a block against the local clock. A backend stuck
+// ~1000 blocks behind (seen 2026-12-13) has a timestamp ~20 minutes old, no external reference needed.
+export function isBlockTimestampStale(blockTimestampMs, nowMs, maxAgeMs) {
+  const block = Number(blockTimestampMs);
+  const now = Number(nowMs);
+  if (!Number.isFinite(block) || block <= 0 || !Number.isFinite(now)) return false;
+  return now - block > Number(maxAgeMs);
+}
+
+// Channel ids a failed/stuck autopilot run may have left open (taken from its own state, newest first).
+export function channelIdsFromState(state) {
+  const ids = new Set();
+  for (const text of [state?.channelId, state?.detail]) {
+    for (const match of String(text ?? '').matchAll(/0x[0-9a-fA-F]{64}/g)) ids.add(match[0].toLowerCase());
+  }
+  return [...ids];
+}
+
+export function extractSubmittedMiner(output) {
+  const matches = [...String(output ?? '').matchAll(/"miner"\s*:\s*"([^"]+)"/g)];
+  const candidate = matches.at(-1)?.[1];
+  return typeof candidate === 'string' && /^5[1-9A-HJ-NP-Za-km-z]{46,49}$/.test(candidate)
+    ? candidate : null;
+}
+
 export function isDefinitelyPreSubmitFailure(output) {
-  return typeof output === 'string' && /(?:^|\n)PRE_SUBMIT:/m.test(output);
+  return typeof output === 'string' && /(?:^|\n)(?:STOP: )?PRE_SUBMIT:/m.test(output);
 }
 
 export function chooseAffordableCandidate(candidates, caps) {
@@ -404,8 +478,84 @@ export function chooseAffordableCandidate(candidates, caps) {
 }
 
 const DIRECT_AUTO_BLOCKED_RETRY_MS = 15 * 60 * 1000;
+const DIRECT_AUTO_NO_ROUTE_RETRY_MS = 5 * 60 * 1000;
+const DIRECT_AUTO_CAPACITY_RACE_RETRY_MS = 60 * 1000;
+
+// Miners that just rejected an open (capacity race, dispatch error) are skipped for a while.
+export function activeAvoidMiners(avoid, now = Date.now()) {
+  const active = {};
+  for (const [miner, until] of Object.entries(avoid && typeof avoid === 'object' ? avoid : {})) {
+    if (Number(until) > now) active[miner] = Number(until);
+  }
+  return active;
+}
+
+export function parseAvoidMiners(text) {
+  return new Set(String(text ?? '').split(',').map(value => value.trim()).filter(Boolean));
+}
+
+export function isMinerTurnTimeout(text) {
+  return /turn\s+\d+\s+timed out after\s+\d+ms/i.test(String(text ?? ''));
+}
+
+export function offerNoncePreflightAllowed(nonceUsed, longSessionEnabled) {
+  return nonceUsed !== true || longSessionEnabled === true;
+}
+
+export function isValidOfferTurnLimit(value) {
+  const turns = Number(value);
+  return Number.isSafeInteger(turns) && turns >= 1;
+}
+
+export function isValidLongSessionOfferTurnLimit(value) {
+  const turns = Number(value);
+  return Number.isSafeInteger(turns) && turns >= 3;
+}
+
+export function normalizeMailboxSignedOffer(row) {
+  const raw = row?.offer;
+  const toBytes = value => {
+    if (value instanceof Uint8Array) return value;
+    if (typeof value !== 'string' || !/^0x[0-9a-f]+$/i.test(value)) return null;
+    return Uint8Array.from(Buffer.from(value.slice(2), 'hex'));
+  };
+  if (!raw || typeof raw.miner !== 'string' || !row?.minerSignature) return null;
+  const modelHash = toBytes(raw.modelHash);
+  const enclaveKey = toBytes(raw.enclaveKey);
+  const minerSignature = toBytes(row.minerSignature);
+  if (!modelHash || modelHash.length !== 32 || !enclaveKey || enclaveKey.length !== 32 || !minerSignature || minerSignature.length !== 64) return null;
+  try {
+    const offer = {
+      ...(raw.feeProfile == null ? {} : { feeProfile: Number(raw.feeProfile) }),
+      miner: raw.miner,
+      modelHash,
+      precision: Number(raw.precision),
+      enclaveKey,
+      minEscrow: BigInt(String(raw.minEscrow)),
+      maxTurns: Number(raw.maxTurns),
+      maxDuration: BigInt(String(raw.maxDuration)),
+      reattestEvery: Number(raw.reattestEvery),
+      capacityHint: Number(raw.capacityHint ?? 0),
+      expiry: BigInt(String(raw.expiry)),
+      nonce: BigInt(String(raw.nonce)),
+      ...(raw.forward ? { forward: raw.forward } : {}),
+    };
+    if (!Number.isSafeInteger(offer.precision) || !isValidOfferTurnLimit(offer.maxTurns) ||
+        !Number.isSafeInteger(offer.reattestEvery) || offer.reattestEvery < 1 ||
+        offer.minEscrow < 0n || offer.maxDuration <= 0n || offer.expiry <= 0n || offer.nonce < 0n) return null;
+    return { offer, minerSignature };
+  } catch {
+    return null;
+  }
+}
 const DIRECT_AUTO_RPC_RETRY_BASE_MS = 5 * 60 * 1000;
 const DIRECT_AUTO_RPC_RETRY_MAX_MS = 15 * 60 * 1000;
+
+// RPC-side failures, including Cloudflare rate limiting of the public RPC (HTTP 429), are
+// infrastructure problems and not "no miner has a route"; they get the short RPC retry window.
+export function isRpcUnavailableText(text) {
+  return /RPC unreachable|RPC node is stale|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds|Too Many Requests|\[429\]|Unable to initialize the API/i.test(String(text ?? ''));
+}
 
 function isRpcUnavailableState(state) {
   // A current explicit classification always wins over stale detail from older attempts.
@@ -414,7 +564,40 @@ function isRpcUnavailableState(state) {
     state?.detail,
     ...(Array.isArray(state?.modelFailures) ? state.modelFailures : []),
   ].filter(value => typeof value === 'string').join('\n');
-  return /RPC unreachable|state_getMetadata|WebSocket is not connected|disconnected from wss:\/\/|timed out after \d+ seconds/i.test(evidence);
+  return isRpcUnavailableText(evidence);
+}
+
+// The faucet queue can pay a grant after the worker saw only a refusal or a lost response, so the
+// worker learns the real last grant from finalized chain data (explorer account transactions):
+// a successful faucet batchAll that contains a transfer to the wallet.
+export function latestFaucetGrant(transactions, wallet, faucetSender) {
+  let best = null;
+  for (const tx of Array.isArray(transactions) ? transactions : []) {
+    if (tx?.success !== true || tx?.method !== 'batchAll' || tx?.sender !== faucetSender) continue;
+    const timestamp = Number(tx.timestamp);
+    if (!Number.isSafeInteger(timestamp) || timestamp <= 0) continue;
+    const calls = Array.isArray(tx.params?.[0]) ? tx.params[0] : [];
+    for (const call of calls) {
+      if (!['transferKeepAlive', 'transferAllowDeath', 'transfer'].includes(call?.method)) continue;
+      const dest = call.args?.dest?.Id ?? call.args?.dest;
+      if (dest !== wallet) continue;
+      let value;
+      try { value = BigInt(String(call.args?.value ?? '0').replaceAll(',', '')); } catch { continue; }
+      if (value <= 0n) continue;
+      if (!best || timestamp > best.timestamp) best = { timestamp, valueRaw: value.toString(), hash: String(tx.hash ?? '') };
+    }
+  }
+  return best;
+}
+
+// Per flop.network/llms.txt a timeout or lost response leaves the outcome UNKNOWN: keep the nonce
+// and signature and repeat the same request later. Only a definitive faucet answer is a refusal.
+export function classifyFaucetClaimResult(result) {
+  if (result?.success) return 'accepted';
+  if (result?.outcome === 'unknown') return 'unknown';
+  const noAnswer = result?.status === null || result?.status === undefined || result?.status === 0;
+  if (noAnswer && /fetch failed|timeout|timed out|aborted|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|network/i.test(String(result?.error ?? ''))) return 'unknown';
+  return 'refused';
 }
 
 export function directAutoProbeDecision(state, now = Date.now()) {
@@ -443,12 +626,17 @@ export function directAutoProbeDecision(state, now = Date.now()) {
     };
   }
 
-  const retryAt = lastAttemptAt + DIRECT_AUTO_BLOCKED_RETRY_MS;
+  // Miner slots free up within minutes and a probe is cheap, so a missing route is rechecked sooner.
+  // budget_exhausted is only "waiting for funds" (e.g. a faucet grant): probe again within a minute, not 15.
+  const retryAfterMs = ['capacity_race', 'budget_exhausted', 'rpc_rejected'].includes(state.failureClass) ? DIRECT_AUTO_CAPACITY_RACE_RETRY_MS
+    : ['no_verified_route', 'dispatch_rejected'].includes(state.failureClass) ? DIRECT_AUTO_NO_ROUTE_RETRY_MS
+    : DIRECT_AUTO_BLOCKED_RETRY_MS;
+  const retryAt = lastAttemptAt + retryAfterMs;
   return {
     run: now >= retryAt,
     reason: now >= retryAt ? 'blocked_retry_window_elapsed' : 'blocked_backoff',
     failureClass: state.failureClass ?? null,
-    retryAfterMs: DIRECT_AUTO_BLOCKED_RETRY_MS,
+    retryAfterMs,
     retryAt,
   };
 }
@@ -457,7 +645,7 @@ export function evaluateDirectAutoRun({ freeBalance, escrow, openFee, maxOpenFee
   if (state && ['running', 'pending', 'manual_reconcile_required'].includes(state.status)) {
     return { run: false, reason: 'manual_reconciliation_required' };
   }
-  if (state?.status === 'blocked' && state.failureClass !== 'fee_window_missed' && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
+  if (state?.status === 'blocked' && !['fee_window_missed', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
     return { run: false, reason: 'blocked_backoff' };
   }
   if (openFee > maxOpenFee) return { run: false, reason: 'opening_fee_cap' };
@@ -498,14 +686,41 @@ export function budgetedOpenFee(estimate, maxOpenFee, waitingForWindow) {
 
 const FINAL_CHANNEL_STATUSES = new Set(['settled', 'timedout', 'timed_out', 'closed', 'refunded', 'expired', 'cancelled', 'canceled']);
 
-// A stuck running/manual-reconcile state may be cleared automatically only when it is old enough
-// and the explorer shows no channel for this wallet that is still open.
-export function canAutoReconcile(state, channels, now = Date.now(), minAgeMs = 45 * 60 * 1000) {
+const LEGACY_OPEN_CHANNEL_ALLOWLIST = new Set([
+  '0x9617eb95b50663a5c8146da0c1b60e5618f986619eaf87cafd7682261269b6d0',
+  '0xeee230f880b3b590946839fef74b8ba63adfbf68218666099cb7d75edc0058d7',
+  '0x2295c3f60222a80cd1d72f92e0bfb7e8e9509f1ef31bd9de1f08668f62bc8bcd',
+  // expired_orphaned: explicitly operator-approved stale channel; do not recover/refund it.
+  '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc',
+]);
+
+// Environment input is deliberately intersected with this immutable allowlist: operators
+// cannot accidentally suppress reconciliation for a newly-created channel.
+export function parseIgnoredOpenChannels(value = process.env.FLOP_IGNORE_OPEN_CHANNELS) {
+  const configured = String(value ?? '').split(',').map(id => id.trim().toLowerCase())
+    .filter(id => LEGACY_OPEN_CHANNEL_ALLOWLIST.has(id));
+  // Operator-classified expired_orphaned channel: always ignored for new-session gating,
+  // independent of the legacy systemd environment list. No recovery/refund is performed.
+  const expiredOrphaned = '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc';
+  return [...new Set([...configured, expiredOrphaned])];
+}
+
+function channelIdentifier(channel) {
+  const value = channel?.id ?? channel?.channelId ?? channel?.channel_id ??
+    channel?.channel?.id ?? channel?.channel?.channelId ?? channel?.channel?.channel_id;
+  return typeof value === 'string' ? value.toLowerCase() : '';
+}
+
+// A stuck state can be cleared only when old enough and no non-allowlisted open channel exists.
+export function canAutoReconcile(state, channels, now = Date.now(), minAgeMs = 45 * 60 * 1000,
+  ignoredOpenChannelIds = parseIgnoredOpenChannels()) {
   if (!state || !['running', 'pending', 'manual_reconcile_required'].includes(state.status)) return { ok: false, reason: 'not_stuck' };
   const since = Number(state.lastAttemptAt ?? state.startedAt ?? 0);
   if (!Number.isFinite(since) || since <= 0 || now - since < minAgeMs) return { ok: false, reason: 'too_recent' };
   if (!Array.isArray(channels)) return { ok: false, reason: 'channels_unavailable' };
-  const open = channels.filter(channel => !FINAL_CHANNEL_STATUSES.has(String(channel?.status ?? '').toLowerCase()));
+  const ignored = new Set((ignoredOpenChannelIds ?? []).map(id => String(id).toLowerCase()));
+  const open = channels.filter(channel => !FINAL_CHANNEL_STATUSES.has(String(channel?.status ?? '').toLowerCase()) &&
+    !ignored.has(channelIdentifier(channel)));
   if (open.length > 0) return { ok: false, reason: 'open_channel_present', open: open.length };
-  return { ok: true, reason: 'no_open_channel' };
+  return { ok: true, reason: 'no_unignored_open_channel', ignoredOpenChannels: channels.length - open.length };
 }

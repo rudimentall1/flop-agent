@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseFlopAmount,
+  formatFlopAmount,
+  hasSufficientSessionBalance,
+  requiredSessionBalance,
+  collectPartialPages,
+  extractSubmittedMiner,
   requireScoredPhase,
   requireEscrowConfirmation,
   settlementIsConfirmed,
@@ -11,11 +16,94 @@ import {
   feeWindowDecision,
   budgetedOpenFee,
   canAutoReconcile,
+  parseIgnoredOpenChannels,
   directAutoProbeDecision,
   evaluateDirectAutoRun,
   nextFaucetClaimAction,
   nextFaucetNonce,
+  classifyFaucetClaimResult,
+  isRpcUnavailableText,
+  latestFaucetGrant,
+  activeAvoidMiners,
+  parseAvoidMiners,
+  isMinerTurnTimeout,
+  offerNoncePreflightAllowed,
+  isValidOfferTurnLimit,
+  isValidLongSessionOfferTurnLimit,
+  normalizeMailboxSignedOffer,
+  selectPreflightSignedOffer,
 } from '../direct-testnet-guard.mjs';
+
+test('finds the latest faucet grant to the wallet in explorer transactions', () => {
+  const W = '5Wallet', F = '5Faucet';
+  const batch = (timestamp, dest, value, extra = {}) => ({ success: true, method: 'batchAll', sender: F, timestamp, hash: '0x' + timestamp,
+    params: [[{ method: 'transferKeepAlive', args: { dest: { Id: '5Other' }, value: '1,000,000,000,000,000,000' } },
+              { method: 'transferKeepAlive', args: { dest: { Id: dest }, value } }]], ...extra });
+  const ten = '10,000,000,000,000,000,000';
+  const found = latestFaucetGrant([batch(100, W, ten), batch(300, W, ten), batch(200, W, ten)], W, F);
+  assert.deepEqual([found.timestamp, found.valueRaw], [300, '10000000000000000000']);
+  assert.equal(latestFaucetGrant([batch(500, '5Other2', ten)], W, F), null);
+  assert.equal(latestFaucetGrant([batch(500, W, ten, { success: false })], W, F), null);
+  assert.equal(latestFaucetGrant([batch(500, W, ten, { sender: '5Impostor' })], W, F), null);
+  assert.equal(latestFaucetGrant([batch(500, W, '0')], W, F), null);
+  assert.equal(latestFaucetGrant(null, W, F), null);
+});
+
+test('a lost faucet response is an unknown outcome (same nonce), not a refusal', () => {
+  assert.equal(classifyFaucetClaimResult({ success: false, outcome: 'refused', status: null, error: 'TypeError: fetch failed' }), 'unknown');
+  assert.equal(classifyFaucetClaimResult({ success: false, status: null, error: 'The operation was aborted due to timeout' }), 'unknown');
+  assert.equal(classifyFaucetClaimResult({ success: false, outcome: 'unknown', status: 503 }), 'unknown');
+  assert.equal(classifyFaucetClaimResult({ success: false, status: 503, reason: 'faucet_busy', error: 'Faucet busy' }), 'refused');
+  assert.equal(classifyFaucetClaimResult({ success: false, status: 403, reason: 'agent_spend_missing' }), 'refused');
+  assert.equal(classifyFaucetClaimResult({ success: true, status: 200 }), 'accepted');
+  // An unknown outcome is reconciled with the same nonce after the retry window, never a 24 h wait.
+  const t = 1_800_000_000_000;
+  assert.equal(nextFaucetClaimAction({ status: 'unknown', attempts: 1, lastAttemptAt: t }, t + 301_000), 'reconcile');
+});
+
+test('regression: the post-settlement report code has u8aToHex in scope', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(new URL('../direct-testnet.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('export async function runDirectTestnetCli');
+  assert.ok(start > 0);
+  const body = source.slice(start);
+  const firstUse = body.indexOf('u8aToHex(');
+  const importAt = body.indexOf("const { u8aToHex } = await import(sdk.polkadot.utilUrl)");
+  assert.ok(firstUse > 0, 'report code uses u8aToHex');
+  assert.ok(importAt > 0 && importAt < firstUse, 'u8aToHex must be imported in runDirectTestnetCli before its first use');
+});
+
+test('capacity races retry within a minute and avoid the rejecting miner for a while', () => {
+  const now = 1_800_000_000_000;
+  const race = { status: 'blocked', failureClass: 'capacity_race', lastAttemptAt: now - 70_000 };
+  assert.equal(directAutoProbeDecision(race, now).run, true);
+  assert.equal(directAutoProbeDecision({ ...race, lastAttemptAt: now - 10_000 }, now).run, false);
+  assert.equal(directAutoProbeDecision({ ...race, failureClass: 'dispatch_rejected', lastAttemptAt: now - 6 * 60_000 }, now).run, true);
+  const caps = { freeBalance: X('20'), escrow: X('5'), openFee: X('0.01'), maxOpenFee: X('0.2'), reserve: X('0.5'), dailySpent: 0n, dailyCap: X('40'), now };
+  assert.equal(evaluateDirectAutoRun({ ...caps, state: { ...race, lastAttemptAt: now - 1000 } }).run, true);
+  const avoid = activeAvoidMiners({ A: now + 60_000, B: now - 1, C: 'x' }, now);
+  assert.deepEqual(Object.keys(avoid), ['A']);
+  assert.deepEqual([...parseAvoidMiners(' A, ,B ')], ['A', 'B']);
+  assert.equal(parseAvoidMiners(undefined).size, 0);
+});
+
+test('a missing miner route is rechecked after 5 minutes, other blocks after 15', () => {
+  const now = 1_800_000_000_000;
+  const blocked = failureClass => ({ status: 'blocked', failureClass, lastAttemptAt: now - 6 * 60_000 });
+  assert.equal(directAutoProbeDecision(blocked('no_verified_route'), now).run, true);
+  assert.equal(directAutoProbeDecision(blocked('no_affordable_route'), now).run, false);
+  assert.equal(directAutoProbeDecision({ ...blocked('no_verified_route'), lastAttemptAt: now - 4 * 60_000 }, now).run, false);
+});
+
+test('RPC rate limiting is classified as an RPC outage, not as a missing miner route', () => {
+  assert.equal(isRpcUnavailableText('RPC-CORE: getFinalizedHead(): BlockHash:: [429]: Too Many Requests'), true);
+  assert.equal(isRpcUnavailableText('API/INIT: Error: FATAL: Unable to initialize the API'), true);
+  assert.equal(isRpcUnavailableText('miner has no valid ready info proof for its pinned identity'), false);
+  const now = 1_800_000_000_000;
+  const state = { status: 'blocked', failureClass: 'rpc_unavailable', consecutiveRpcFailures: 1, lastAttemptAt: now - 60_000 };
+  assert.equal(directAutoProbeDecision(state, now).run, false);
+  assert.equal(directAutoProbeDecision(state, now + 5 * 60_000).run, true);
+});
 
 test('faucet nonce rules follow flop.network/llms.txt for each refusal reason', () => {
   const t = Date.parse('2026-12-05T06:00:00Z');
@@ -72,6 +160,27 @@ test('a missed fee window is retried immediately; other blocks keep their backof
   const caps = { freeBalance: X('20'), escrow: X('5'), openFee: X('0.5'), maxOpenFee: X('0.7'), reserve: X('0.5'), dailySpent: 0n, dailyCap: X('10.1'), now };
   assert.equal(evaluateDirectAutoRun({ ...caps, state: missed }).run, true);
   assert.equal(evaluateDirectAutoRun({ ...caps, state: { ...missed, failureClass: 'pre_submit_blocked' } }).reason, 'blocked_backoff');
+});
+
+test('auto-reconcile ignores only explicitly configured legacy channel IDs and remains fail-closed for new channels', () => {
+  const legacyA = '0x9617eb95b50663a5c8146da0c1b60e5618f986619eaf87cafd7682261269b6d0';
+  const legacyB = '0xeee230f880b3b590946839fef74b8ba63adfbf68218666099cb7d75edc0058d7';
+  const approvedOpen = '0x2295c3f60222a80cd1d72f92e0bfb7e8e9509f1ef31bd9de1f08668f62bc8bcd';
+  const expiredOrphaned = '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc';
+  const unknown = '0x' + 'a'.repeat(64);
+  const now = 10_000_000_000;
+  const old = { status: 'running', startedAt: now - 3_600_000 };
+  const channels = [
+    { id: legacyA, status: 'Open' },
+    { channel_id: legacyB, status: 'Open' },
+    { id: approvedOpen, status: 'Open' },
+    { id: expiredOrphaned, status: 'Open' },
+  ];
+  assert.deepEqual(parseIgnoredOpenChannels(`${legacyA}, ${legacyB},${approvedOpen},${expiredOrphaned},${unknown}`), [legacyA, legacyB, approvedOpen, expiredOrphaned]);
+  assert.ok(parseIgnoredOpenChannels().includes(expiredOrphaned), 'expired_orphaned channel is included even when systemd env omits it');
+  assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, []).ok, false);
+  assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned]).ok, true);
+  assert.equal(canAutoReconcile(old, [...channels, { id: unknown, status: 'Open' }], now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned]).ok, false);
 });
 
 test('auto-reconcile clears only old stuck states with no open channel', () => {
@@ -157,61 +266,6 @@ test('requires exact explicit escrow confirmation', () => {
   }
 });
 
-
-test('keeps fallback discovery candidates alongside primary candidates without duplicating signed nonces', async () => {
-  const { mergeOfferDiscoverySources } = await import('../direct-testnet-guard.mjs');
-  const primary = { offer: { miner: 'same-miner', nonce: '10' }, endpoint: 'https://primary.example' };
-  const fallbackDuplicate = { offer: { miner: 'same-miner', nonce: '10' }, endpoint: 'https://fallback.example' };
-  const fallbackSameMinerNewNonce = { offer: { miner: 'same-miner', nonce: '12' }, endpoint: 'https://fallback-new-nonce.example' };
-  const fallbackOnly = { offer: { miner: 'fallback-miner', nonce: '11' }, endpoint: 'https://fallback-only.example' };
-  const merged = mergeOfferDiscoverySources([primary], [fallbackDuplicate, fallbackSameMinerNewNonce, fallbackOnly]);
-  assert.deepEqual(merged.map(row => [row.offer.miner, row.offer.nonce, row.discoverySource, row.endpoint]), [
-    ['same-miner', '10', 'primary', 'https://primary.example'],
-    ['same-miner', '12', 'fallback', 'https://fallback-new-nonce.example'],
-    ['fallback-miner', '11', 'fallback', 'https://fallback-only.example'],
-  ]);
-});
-
-test('pairs fresh official signed offers with a matching fallback endpoint without trusting the fallback offer', async () => {
-  const { attachFallbackEndpointsToPrimaryOffers } = await import('../direct-testnet-guard.mjs');
-  const official = [
-    { offer: { miner: 'miner-a', modelHash: '0xmodel', nonce: 'fresh-2' }, minerSignature: 'official-signature' },
-  ];
-  const fallback = [
-    { offer: { miner: 'miner-a', modelHash: '0xmodel', nonce: 'stale-1' }, minerSignature: 'mirror-signature',
-      endpoint: 'https://miner.example', model_slug: 'qwen/qwen3-1.7b', routable: true, capacity_fits: true,
-      capacity_free_slots: 2, recommendedEscrowFlop: '0.5' },
-  ];
-  const paired = attachFallbackEndpointsToPrimaryOffers(official, fallback, 'qwen/qwen3-1.7b', '0xmodel');
-  assert.equal(paired.length, 1);
-  assert.equal(paired[0].offer.nonce, 'fresh-2');
-  assert.equal(paired[0].minerSignature, 'official-signature');
-  assert.equal(paired[0].endpoint, 'https://miner.example');
-  assert.equal(paired[0].discoverySource, 'fallback_endpoint');
-});
-
-test('does not pair fallback endpoints when the route is not ready, HTTPS, capacity-positive and model-matched', async () => {
-  const { attachFallbackEndpointsToPrimaryOffers } = await import('../direct-testnet-guard.mjs');
-  const official = [{ offer: { miner: 'miner-a', modelHash: '0xmodel', nonce: 'fresh' } }];
-  const base = { offer: { miner: 'miner-a', modelHash: '0xmodel', nonce: 'old' }, endpoint: 'https://miner.example',
-    model_slug: 'qwen/qwen3-1.7b', routable: true, capacity_fits: true, capacity_free_slots: 1 };
-  for (const bad of [
-    { ...base, routable: false },
-    { ...base, capacity_fits: false },
-    { ...base, capacity_free_slots: 0 },
-    { ...base, endpoint: 'http://miner.example' },
-    { ...base, offer: { ...base.offer, modelHash: '0xother' } },
-  ]) {
-    assert.deepEqual(attachFallbackEndpointsToPrimaryOffers(official, [bad], 'qwen/qwen3-1.7b', '0xmodel'), []);
-  }
-});
-
-test('always verifies fallback-discovered signed offers against the primary mailbox', async () => {
-  const { offerVerificationIndexer } = await import('../direct-testnet-guard.mjs');
-  assert.equal(offerVerificationIndexer('https://flopmesh.com', 'https://mailbox.testnet.flop.network'), 'https://mailbox.testnet.flop.network');
-  assert.equal(offerVerificationIndexer('https://mailbox.testnet.flop.network', 'https://mailbox.testnet.flop.network'), 'https://mailbox.testnet.flop.network');
-  assert.throws(() => offerVerificationIndexer('https://flopmesh.com', ''), /authoritative.*indexer/i);
-});
 
 test('joins official mailbox offers only to ready matching FLOPMesh endpoint ads', () => {
   const offer = (miner, modelHash = '0xmodel') => ({
@@ -316,15 +370,6 @@ test('requires a settled compute since the last refill when rollover requires sp
 });
 
 
-test('caps autopilot escrow at the direct-session hard limit', async () => {
-  const { clampAutopilotEscrowCap, parseFlopAmount } = await import('../direct-testnet-guard.mjs');
-  assert.equal(clampAutopilotEscrowCap(parseFlopAmount('20'), parseFlopAmount('5')), parseFlopAmount('5'));
-  assert.equal(clampAutopilotEscrowCap(parseFlopAmount('3'), parseFlopAmount('5')), parseFlopAmount('3'));
-  assert.equal(clampAutopilotEscrowCap(parseFlopAmount('20'), parseFlopAmount('20')), parseFlopAmount('20'));
-  assert.throws(() => clampAutopilotEscrowCap(0n, parseFlopAmount('5')), /positive/i);
-  assert.throws(() => clampAutopilotEscrowCap(parseFlopAmount('5'), 0n), /positive/i);
-});
-
 test('direct autopilot spends only inside escrow, fee, reserve and daily caps', async () => {
   const { evaluateDirectAutoRun } = await import('../direct-testnet-guard.mjs');
   const base = { freeBalance: 8_000_000_000_000_000_000n, escrow: 5_000_000_000_000_000_000n, openFee: 40_000_000_000_000_000n, maxOpenFee: 50_000_000_000_000_000n, reserve: 1_000_000_000_000_000_000n, dailySpent: 0n, dailyCap: 10_000_000_000_000_000_000n, now: 2_000_000 };
@@ -340,8 +385,15 @@ test('distinguishes a read-only preflight from sufficient balance for a paid ses
   const { hasSufficientSessionBalance } = await import('../direct-testnet-guard.mjs');
   const escrow = 5_000_000_000_000_000_000n;
   const fee = 50_000_000_000_000_000n;
-  assert.equal(hasSufficientSessionBalance(5_050_000_000_000_000_000n, escrow, fee), true);
-  assert.equal(hasSufficientSessionBalance(5_049_999_999_999_999_999n, escrow, fee), false);
+  assert.equal(hasSufficientSessionBalance(5_050_000_000_000_000_000n, escrow, fee), false);
+  assert.equal(hasSufficientSessionBalance(8_050_000_000_000_000_000n, escrow, fee), true);
+  assert.equal(hasSufficientSessionBalance(8_049_999_999_999_999_999n, escrow, fee), false);
+});
+
+test('reports the complete balance requirement including the protected reserve', () => {
+  const required = requiredSessionBalance(parseFlopAmount('81.237801360686861857'), parseFlopAmount('1.137539918179933591'));
+  assert.equal(formatFlopAmount(required), '85.375341278866795448');
+  assert.equal(hasSufficientSessionBalance(parseFlopAmount('85.358522971017934675'), parseFlopAmount('81.237801360686861857'), parseFlopAmount('1.137539918179933591')), false);
 });
 
 
@@ -450,14 +502,21 @@ test('maximizes affordable escrow without crossing balance, reserve, daily or of
   const { parseFlopAmount, formatFlopAmount } = await import('../direct-testnet-guard.mjs');
   const chosen = maxAffordableEscrow({
     freeBalance: parseFlopAmount('3.71'),
-    minEscrow: parseFlopAmount('3.1'),
+    minEscrow: parseFlopAmount('3.05'),
     openFee: parseFlopAmount('0.082'),
     reserve: parseFlopAmount('0.5'),
     dailySpent: parseFlopAmount('5.01'),
     dailyCap: parseFlopAmount('10'),
     maxEscrow: parseFlopAmount('5'),
   });
-  assert.equal(formatFlopAmount(chosen), '3.128');
+  assert.equal(formatFlopAmount(chosen), '3.078');
+  assert.equal(formatFlopAmount((await import('../direct-testnet-guard.mjs')).feeVolatilityHeadroom(parseFlopAmount('0.082'))), '0.05');
+  const clipped = maxAffordableEscrow({
+    freeBalance: parseFlopAmount('3.71'), minEscrow: parseFlopAmount('3.05'),
+    openFee: parseFlopAmount('0.082'), reserve: parseFlopAmount('0.5'),
+    dailySpent: 0n, dailyCap: parseFlopAmount('10'), maxEscrow: parseFlopAmount('5'),
+  });
+  assert.equal(formatFlopAmount(clipped), '3.078', 'target is clipped below the balance ceiling while preserving reserve and fee headroom');
   assert.equal(maxAffordableEscrow({
     freeBalance: parseFlopAmount('3.71'), minEscrow: parseFlopAmount('5'),
     openFee: parseFlopAmount('0.082'), reserve: parseFlopAmount('0.5'),
@@ -677,9 +736,9 @@ test('computes the preflight escrow cap from the actual fee quote, not the polic
   };
   const actual = calculateAffordablePreflightEscrow({ ...input, estimatedOpenFee: parseFlopAmount('0.031816708579800727') });
   const policyCeiling = calculateAffordablePreflightEscrow({ ...input, estimatedOpenFee: parseFlopAmount('0.09') });
-  assert.equal(formatFlopAmount(actual), '3.102955237038944311');
-  assert.equal(formatFlopAmount(policyCeiling), '3.044771945618745038');
-  assert.ok(actual >= parseFlopAmount('3.1'));
+  assert.equal(formatFlopAmount(actual), '3.052955237038944311');
+  assert.equal(formatFlopAmount(policyCeiling), '2.994771945618745038');
+  assert.ok(actual >= parseFlopAmount('3.05'));
 });
 
 test('counts actual miner-paid compute, not the full escrow, against the daily spend cap', async () => {
@@ -722,4 +781,174 @@ test('uses the ordinary short retry window for a high network fee multiplier blo
   assert.equal(result.run, false);
   assert.equal(result.reason, 'blocked_backoff');
   assert.equal(result.retryAt, now + 15 * 60 * 1000);
+});
+
+
+test('keeps successful reliability pages when one explorer page is unavailable', async () => {
+  const calls = [];
+  const result = await collectPartialPages([0, 100, 200], async offset => {
+    calls.push(offset);
+    if (offset === 100) throw new Error('HTTP 503');
+    return { data: [{ miner: `miner-${offset}` }] };
+  }, 3);
+  assert.deepEqual(result.rows.map(row => row.miner), ['miner-0', 'miner-200']);
+  assert.deepEqual(result.failedOffsets, [100]);
+  assert.deepEqual(calls.sort((a, b) => a - b), [0, 100, 200]);
+});
+
+
+test('extracts the actual miner selected by a timed-out direct-ask child', () => {
+  const output = `Verified direct Testnet route\n{\"miner\":\"5DJRKDKxWGR1ZAHZAsSyBuR7HbZZUFgyz51PhVq9kPmTmZK5\",\"endpoint\":\"https://m55.flopmesh.com\"}`;
+  assert.equal(extractSubmittedMiner(output), '5DJRKDKxWGR1ZAHZAsSyBuR7HbZZUFgyz51PhVq9kPmTmZK5');
+  assert.equal(extractSubmittedMiner('preflight failed before route selection'), null);
+  assert.equal(extractSubmittedMiner('{\"miner\":\"not-an-ss58-address\"}'), null);
+});
+
+test('requires a positive finalized miner capacity and positive unreserved headroom', async () => {
+  const { assessMinerCapacity } = await import('../direct-testnet-guard.mjs');
+  assert.equal(assessMinerCapacity(undefined).eligible, false);
+  assert.equal(assessMinerCapacity(null).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: false, cap: 100n, free: 50n, reason: 'fully_reserved' }).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: true, cap: 0n, free: 0n }).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: true, cap: 100n, free: 0n }).eligible, false);
+  const usable = assessMinerCapacity({ fits: true, cap: 100n, free: 40n, reserved: 60n, rate: 40n, assuranceTier: 'Hard' });
+  assert.equal(usable.eligible, true);
+  assert.equal(usable.cap, 100n);
+  assert.equal(usable.free, 40n);
+});
+
+
+test('requires a live miner /session/offer response before a paid open', async () => {
+  const { assessMinerOfferProbe } = await import('../direct-testnet-guard.mjs');
+  assert.equal(assessMinerOfferProbe(503, { error: 'no free capacity for another offer' }).eligible, false);
+  assert.equal(assessMinerOfferProbe(404, { error: 'not found' }).eligible, false);
+  assert.equal(assessMinerOfferProbe(200, {}).eligible, false);
+  assert.equal(assessMinerOfferProbe(200, { offer: { nonce: '123' }, minerSignature: '0x01' }).eligible, true);
+});
+
+test('accepts recognized SOFT and HARD calibration tiers for payable route preflight', async () => {
+  const { assessMinerCapacity } = await import('../direct-testnet-guard.mjs');
+  for (const assuranceTier of ['Soft', 'Hard']) {
+    const result = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier });
+    assert.equal(result.eligible, true);
+    assert.equal(result.assuranceTier, assuranceTier);
+  }
+  assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n }).eligible, false);
+});
+
+test('falls back to the finalized registry model hash when the gateway catalog is empty', async () => {
+  const { resolveModelHashHint } = await import('../direct-testnet-guard.mjs');
+  const registryHash = '0x' + 'a'.repeat(64);
+  assert.deepEqual(resolveModelHashHint(null, registryHash), { modelHash: registryHash, source: 'onchain_registry' });
+  assert.deepEqual(resolveModelHashHint({ model_hash: '0x' + 'b'.repeat(64) }, registryHash), { modelHash: '0x' + 'b'.repeat(64), source: 'gateway_catalog' });
+  assert.deepEqual(resolveModelHashHint(null, null), { modelHash: null, source: null });
+});
+
+test('prefers the autopilot preflight miner but keeps other verified miners as failover candidates', async () => {
+  const { prioritizePreferredRoute } = await import('../direct-testnet-guard.mjs');
+  const a = { offer: { miner: '5MinerA' }, endpoint: 'https://m1.example' };
+  const b = { offer: { miner: '5MinerB' }, endpoint: 'https://m2.example' };
+  const c = { offer: { miner: '5MinerC' }, endpoint: 'https://m3.example' };
+  assert.deepEqual(prioritizePreferredRoute([a, b, c], '5MinerB', 'https://m2.example'), [b, a, c]);
+  assert.deepEqual(prioritizePreferredRoute([a, b, c], '5Missing', 'https://missing.example'), [a, b, c]);
+  assert.deepEqual(prioritizePreferredRoute([a, b, c], null, null), [a, b, c]);
+});
+
+test('allows SOFT and HARD miners only when finalized calibrated capacity is positive', async () => {
+  const { assessMinerCapacity } = await import('../direct-testnet-guard.mjs');
+  for (const assuranceTier of ['Soft', 'Hard']) {
+    const result = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier });
+    assert.equal(result.eligible, true, `${assuranceTier} should not be rejected solely by tier`);
+  }
+  assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Unknown' }).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 0n, assuranceTier: 'Soft' }).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: false, cap: 172722n, free: 35347n, assuranceTier: 'Soft' }).eligible, false);
+});
+
+
+test('classifies inference turn timeout as a miner failure for avoidance', () => {
+  assert.equal(isMinerTurnTimeout('execution_error: turn 0 timed out after 180005ms'), true);
+  assert.equal(isMinerTurnTimeout('turn 1 completed in 1200ms'), false);
+});
+
+
+test('used listing nonce can be a route hint only when LongSession will request a fresh signed offer', () => {
+  assert.equal(offerNoncePreflightAllowed(false, false), true);
+  assert.equal(offerNoncePreflightAllowed(false, true), true);
+  assert.equal(offerNoncePreflightAllowed(true, false), false);
+  assert.equal(offerNoncePreflightAllowed(true, true), true);
+});
+
+
+test('LongSession requires at least three turns while the generic offer parser accepts any positive limit', () => {
+  assert.equal(isValidOfferTurnLimit(1), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(1), false);
+  assert.equal(isValidLongSessionOfferTurnLimit(2), false);
+  assert.equal(isValidLongSessionOfferTurnLimit(3), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(1024), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(0), false);
+  assert.equal(isValidLongSessionOfferTurnLimit(-1), false);
+  assert.equal(isValidLongSessionOfferTurnLimit('not-a-number'), false);
+});
+
+
+test('normalizes mailbox signed-offer rows into the SDK byte and bigint shape', () => {
+  const hex = byte => `0x${byte.repeat(32)}`;
+  const row = { offer: { feeProfile: 1, miner: '5Miner', modelHash: hex('11'), precision: 2,
+    enclaveKey: hex('22'), minEscrow: '3000000000000000000', maxTurns: 1, maxDuration: '600',
+    reattestEvery: 1, capacityHint: 2, expiry: '12345', nonce: '67890' },
+    minerSignature: `0x${'33'.repeat(64)}` };
+  const normalized = normalizeMailboxSignedOffer(row);
+  assert.ok(normalized);
+  assert.equal(normalized.offer.minEscrow, 3000000000000000000n);
+  assert.equal(normalized.offer.maxDuration, 600n);
+  assert.equal(normalized.offer.nonce, 67890n);
+  assert.equal(normalized.offer.modelHash.length, 32);
+  assert.equal(normalized.minerSignature.length, 64);
+  assert.equal(normalizeMailboxSignedOffer({ ...row, minerSignature: 'bad' }), null);
+});
+
+
+test('uses a normalized mailbox offer only as a LongSession refresh hint when the SDK indexer has no match', () => {
+  const hex = byte => `0x${byte.repeat(32)}`;
+  const row = { offer: { miner: '5Miner', modelHash: hex('11'), precision: 2, enclaveKey: hex('22'),
+    minEscrow: '100', maxTurns: 3, maxDuration: '600', reattestEvery: 1, expiry: '12345', nonce: '67890' },
+    minerSignature: `0x${'33'.repeat(64)}` };
+  const hint = selectPreflightSignedOffer([], row, true);
+  assert.equal(hint.source, 'mailbox-refresh-hint');
+  assert.equal(hint.selected.offer.nonce, 67890n);
+  assert.equal(selectPreflightSignedOffer([], row, false).selected, null);
+  const oneTurnRow = { ...row, offer: { ...row.offer, maxTurns: 1 } };
+  assert.equal(selectPreflightSignedOffer([], oneTurnRow, true).selected, null);
+  const sdkOffer = { offer: { nonce: 67890n, maxTurns: 3 }, minerSignature: new Uint8Array(64) };
+  assert.equal(selectPreflightSignedOffer([sdkOffer], row, true).selected, sdkOffer);
+});
+
+
+test('configured avoid miners are preserved while active state avoid miners are merged', () => {
+  const now = 10_000;
+  const configured = parseAvoidMiners('ENV_MINER_A, ENV_MINER_B');
+  const active = activeAvoidMiners({ STATE_MINER: now + 60_000, EXPIRED_MINER: now - 1 }, now);
+  const merged = new Set([...configured, ...Object.keys(active)]);
+  assert.deepEqual([...merged], ['ENV_MINER_A', 'ENV_MINER_B', 'STATE_MINER']);
+});
+
+test('autopilot keeps a three-FLOP free-balance buffer by default', async () => {
+  const { AUTO_RESERVE } = await import('../direct-testnet-guard.mjs');
+  assert.equal(AUTO_RESERVE, 3_000_000_000_000_000_000n);
+});
+
+test('Qwen3-14B route scoring keeps unknown reliability eligible with a soft ordering penalty', () => {
+  const row = miner => ({ offer: { miner, minEscrow: X('0.5'), maxDuration: 1200, expiry: 5000n, maxTurns: 3 }, endpoint: 'https://miner.example', model_slug: 'qwen/qwen3-14b', routable: true, capacity_fits: true, capacity_free_slots: 4 });
+  const rows = [row('unknown'), row('known'), row('low')];
+  const reliability = new Map([['known', { settledCount: 20, timeoutCount: 0, disputeCount: 0, fraudCount: 0 }], ['low', { settledCount: 3, timeoutCount: 7, disputeCount: 0, fraudCount: 0 }]]);
+  const strict = selectRoutableOffers(rows, 'qwen/qwen3-14b', X('2'), 600, 1n, reliability, 0.55);
+  assert.deepEqual(strict.map(item => item.offer.miner), ['known']);
+  const tolerant = selectRoutableOffers(rows, 'qwen/qwen3-14b', X('2'), 600, 1n, reliability, 0.55, { allowUnknownReliability: true, softReliability: true });
+  assert.deepEqual(tolerant.map(item => item.offer.miner), ['known', 'low', 'unknown']);
+});
+
+test('autonomous route can admit unknown or low reliability when endpoint is live and capacity is positive', () => {
+  const row = { offer: { miner: 'miner-unknown', minEscrow: X('0.5'), maxDuration: 1200n, expiry: 5000n, maxTurns: 3 }, routable: true, capacity_fits: true, endpoint: 'https://miner.example', model_slug: 'qwen/qwen3-8b', capacity_free_slots: 1 };
+  assert.equal(selectRoutableOffers([row], 'qwen/qwen3-8b', 10n ** 18n, 1, 1n, new Map(), 0, { allowUnknownReliability: true, softReliability: true }).length, 1);
 });

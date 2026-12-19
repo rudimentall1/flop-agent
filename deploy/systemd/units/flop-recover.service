@@ -6,7 +6,9 @@ Type=oneshot
 User=root
 WorkingDirectory=/opt/flop-agent
 UMask=0077
-Environment=FLOP_CLI_DIR=/root/.local/share/flop-cli/0.11.1
+# Must match route.conf: recovery submits computeChannel.timeout against the live runtime,
+# and CLI 0.11.x does not know the post-1014049 runtimes (refund of escrow would fail).
+Environment=FLOP_CLI_DIR=/root/.local/share/flop-cli/0.12.3
 ExecStart=/usr/bin/flock -n /run/lock/flop-agent-autopilot.lock /usr/bin/node /opt/flop-agent/recover-channel.mjs --auto
 TimeoutStartSec=300
 MemoryMax=1G

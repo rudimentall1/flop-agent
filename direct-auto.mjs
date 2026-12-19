@@ -124,13 +124,20 @@ function hasManualDirectAsk() {
 }
 
 async function fetchAgentChannels() {
-  try {
-    const response = await fetch(EXPLORER_CHANNELS_URL + AGENT_ADDRESS, { signal: AbortSignal.timeout(20000) });
-    if (!response.ok) return null;
-    const body = await response.json();
-    const list = body.items ?? body.channels ?? body.data ?? body;
-    return Array.isArray(list) ? list : null;
-  } catch { return null; }
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const response = await fetch(EXPLORER_CHANNELS_URL + AGENT_ADDRESS, { signal: AbortSignal.timeout(20000) });
+      if (response.ok) {
+        const body = await response.json();
+        const list = body.items ?? body.channels ?? body.data ?? body;
+        if (Array.isArray(list)) return list;
+      } else if (![429, 500, 502, 503, 504].includes(response.status)) {
+        return null;
+      }
+    } catch { /* retry transient explorer/network failures; reconciliation remains fail-closed */ }
+    if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 750 * attempt));
+  }
+  return null;
 }
 
 // Clears an old running/manual-reconcile state only when no non-ignored open channel remains;

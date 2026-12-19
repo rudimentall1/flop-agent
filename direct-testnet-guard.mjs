@@ -692,6 +692,10 @@ const LEGACY_OPEN_CHANNEL_ALLOWLIST = new Set([
   '0x2295c3f60222a80cd1d72f92e0bfb7e8e9509f1ef31bd9de1f08668f62bc8bcd',
   // expired_orphaned: explicitly operator-approved stale channel; do not recover/refund it.
   '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc',
+  // expired_orphaned_prelock_500: queue deadline expired before vLLM lock; leave open and never refund automatically.
+  '0x0af22b53dffe639b3a16b00a1d3aca6a9bc23768f05e6461fda3f70157f78e82',
+  // expired_orphaned_prelock_500: operator-approved stale pre-lock channel; ignore for reconciliation gating only.
+  '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61',
 ]);
 
 // Environment input is deliberately intersected with this immutable allowlist: operators
@@ -702,7 +706,9 @@ export function parseIgnoredOpenChannels(value = process.env.FLOP_IGNORE_OPEN_CH
   // Operator-classified expired_orphaned channel: always ignored for new-session gating,
   // independent of the legacy systemd environment list. No recovery/refund is performed.
   const expiredOrphaned = '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc';
-  return [...new Set([...configured, expiredOrphaned])];
+  const expiredOrphanedPrelock500 = '0x0af22b53dffe639b3a16b00a1d3aca6a9bc23768f05e6461fda3f70157f78e82';
+  const expiredOrphanedPrelock500Next = '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61';
+  return [...new Set([...configured, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next])];
 }
 
 function channelIdentifier(channel) {
@@ -715,12 +721,15 @@ function channelIdentifier(channel) {
 export function canAutoReconcile(state, channels, now = Date.now(), minAgeMs = 45 * 60 * 1000,
   ignoredOpenChannelIds = parseIgnoredOpenChannels()) {
   if (!state || !['running', 'pending', 'manual_reconcile_required'].includes(state.status)) return { ok: false, reason: 'not_stuck' };
-  const since = Number(state.lastAttemptAt ?? state.startedAt ?? 0);
-  if (!Number.isFinite(since) || since <= 0 || now - since < minAgeMs) return { ok: false, reason: 'too_recent' };
   if (!Array.isArray(channels)) return { ok: false, reason: 'channels_unavailable' };
   const ignored = new Set((ignoredOpenChannelIds ?? []).map(id => String(id).toLowerCase()));
-  const open = channels.filter(channel => !FINAL_CHANNEL_STATUSES.has(String(channel?.status ?? '').toLowerCase()) &&
-    !ignored.has(channelIdentifier(channel)));
+  const openChannels = channels.filter(channel => !FINAL_CHANNEL_STATUSES.has(String(channel?.status ?? '').toLowerCase()));
+  const open = openChannels.filter(channel => !ignored.has(channelIdentifier(channel)));
   if (open.length > 0) return { ok: false, reason: 'open_channel_present', open: open.length };
-  return { ok: true, reason: 'no_unignored_open_channel', ignoredOpenChannels: channels.length - open.length };
+  // An operator-approved expired/orphaned channel may be ignored immediately; this only
+  // clears the local autopilot lock. It never closes, refunds, or mutates that channel.
+  const onlyApprovedOrphans = state.status === 'manual_reconcile_required' && openChannels.length > 0;
+  const since = Number(state.lastAttemptAt ?? state.startedAt ?? 0);
+  if (!onlyApprovedOrphans && (!Number.isFinite(since) || since <= 0 || now - since < minAgeMs)) return { ok: false, reason: 'too_recent' };
+  return { ok: true, reason: onlyApprovedOrphans ? 'operator_approved_orphan_only' : 'no_unignored_open_channel', ignoredOpenChannels: channels.length - open.length };
 }

@@ -19,6 +19,37 @@ export function recordMinerFailure(state, miner, status, now = Date.now(), detai
   return { state: next, ...entry };
 }
 
+
+const ENDPOINT_BASE_COOLDOWN_MS = 30 * 60_000;
+
+function normalizeEndpointKey(endpoint) {
+  try { return new URL(String(endpoint)).origin.toLowerCase(); }
+  catch { return ''; }
+}
+
+export function recordEndpointFailure(state, endpoint, status = 500, now = Date.now(), detail = '') {
+  const key = normalizeEndpointKey(endpoint);
+  if (!key || Number(status) !== 500) return { state: state ?? { version: 1, miners: {}, endpoints: {} }, cooldownUntil: null, failureCount: 0 };
+  const next = structuredClone(state ?? { version: 1, miners: {}, endpoints: {} });
+  next.version = 1;
+  next.endpoints ??= {};
+  const previous = next.endpoints[key] ?? {};
+  const failureCount = Math.max(0, Number(previous.failureCount) || 0) + 1;
+  const cooldownMs = Math.min(MAX_COOLDOWN_MS, ENDPOINT_BASE_COOLDOWN_MS * (2 ** Math.min(failureCount - 1, 10)));
+  const entry = {
+    failureCount, lastStatus: 500, lastFailureAt: now,
+    cooldownUntil: now + cooldownMs,
+    reason: `HTTP 500${detail ? `: ${String(detail).slice(0, 300)}` : ''}`,
+  };
+  next.endpoints[key] = entry;
+  return { state: next, ...entry, endpoint: key };
+}
+
+export function isEndpointQuarantined(state, endpoint, now = Date.now()) {
+  const key = normalizeEndpointKey(endpoint);
+  return Boolean(key) && Number(state?.endpoints?.[key]?.cooldownUntil ?? 0) > now;
+}
+
 export function activeQuarantines(state, now = Date.now()) {
   const active = {};
   for (const [miner, entry] of Object.entries(state?.miners ?? {})) {

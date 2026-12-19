@@ -39,3 +39,12 @@ test('previously timed-out and refunded miner can be held in TTL quarantine with
   assert.equal(result.cooldownUntil, 10_000 + 2 * 60 * 60_000);
   assert.match(result.reason, /timeout.*refund confirmed/);
 });
+
+test('endpoint failures enter an independent 30-minute quarantine', async () => {
+  const { recordEndpointFailure, isEndpointQuarantined } = await import('../miner-pool.mjs');
+  const first = recordEndpointFailure({}, 'https://m48.flopmesh.com', 500, 10_000, 'Pre-lock queue deadline exceeded before vLLM lock');
+  assert.equal(first.cooldownUntil, 10_000 + 30 * 60_000);
+  assert.equal(isEndpointQuarantined(first.state, 'https://m48.flopmesh.com', 10_001), true);
+  assert.equal(isEndpointQuarantined(first.state, 'https://m49.flopmesh.com', 10_001), false);
+  assert.equal(isEndpointQuarantined(first.state, 'https://m48.flopmesh.com', first.cooldownUntil), false);
+});

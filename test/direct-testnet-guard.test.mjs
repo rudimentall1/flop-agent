@@ -167,6 +167,8 @@ test('auto-reconcile ignores only explicitly configured legacy channel IDs and r
   const legacyB = '0xeee230f880b3b590946839fef74b8ba63adfbf68218666099cb7d75edc0058d7';
   const approvedOpen = '0x2295c3f60222a80cd1d72f92e0bfb7e8e9509f1ef31bd9de1f08668f62bc8bcd';
   const expiredOrphaned = '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc';
+  const expiredOrphanedPrelock500 = '0x0af22b53dffe639b3a16b00a1d3aca6a9bc23768f05e6461fda3f70157f78e82';
+  const expiredOrphanedPrelock500Next = '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61';
   const unknown = '0x' + 'a'.repeat(64);
   const now = 10_000_000_000;
   const old = { status: 'running', startedAt: now - 3_600_000 };
@@ -175,11 +177,15 @@ test('auto-reconcile ignores only explicitly configured legacy channel IDs and r
     { channel_id: legacyB, status: 'Open' },
     { id: approvedOpen, status: 'Open' },
     { id: expiredOrphaned, status: 'Open' },
+    { id: expiredOrphanedPrelock500, status: 'Open' },
+    { id: expiredOrphanedPrelock500Next, status: 'Open' },
   ];
-  assert.deepEqual(parseIgnoredOpenChannels(`${legacyA}, ${legacyB},${approvedOpen},${expiredOrphaned},${unknown}`), [legacyA, legacyB, approvedOpen, expiredOrphaned]);
+  assert.deepEqual(parseIgnoredOpenChannels(`${legacyA}, ${legacyB},${approvedOpen},${expiredOrphaned},${unknown}`), [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next]);
   assert.ok(parseIgnoredOpenChannels().includes(expiredOrphaned), 'expired_orphaned channel is included even when systemd env omits it');
+  assert.ok(parseIgnoredOpenChannels().includes(expiredOrphanedPrelock500), 'expired_orphaned_prelock_500 channel is always ignored for new-session gating');
+  assert.ok(parseIgnoredOpenChannels().includes(expiredOrphanedPrelock500Next), 'second expired_orphaned_prelock_500 channel is always ignored for new-session gating');
   assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, []).ok, false);
-  assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned]).ok, true);
+  assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next]).ok, true);
   assert.equal(canAutoReconcile(old, [...channels, { id: unknown, status: 'Open' }], now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned]).ok, false);
 });
 
@@ -191,6 +197,8 @@ test('auto-reconcile clears only old stuck states with no open channel', () => {
   assert.equal(canAutoReconcile({ ...old, status: 'running', lastAttemptAt: undefined, startedAt: now - 3_600_000 }, closed, now).ok, true);
   assert.equal(canAutoReconcile(old, [...closed, { status: 'open' }], now).ok, false);
   assert.equal(canAutoReconcile(old, [{ status: '' }], now).ok, false);
+  assert.equal(canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: now - 1000 }, [{ id: '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61', status: 'Open' }], now).reason, 'operator_approved_orphan_only');
+  assert.equal(canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: now - 1000 }, [{ id: '0x' + 'a'.repeat(64), status: 'Open' }], now).reason, 'open_channel_present');
   assert.equal(canAutoReconcile(old, null, now).ok, false);
   assert.equal(canAutoReconcile({ ...old, lastAttemptAt: now - 60_000 }, closed, now).ok, false);
   assert.equal(canAutoReconcile({ status: 'blocked', lastAttemptAt: 1 }, closed, now).ok, false);
@@ -738,7 +746,7 @@ test('computes the preflight escrow cap from the actual fee quote, not the polic
   const policyCeiling = calculateAffordablePreflightEscrow({ ...input, estimatedOpenFee: parseFlopAmount('0.09') });
   assert.equal(formatFlopAmount(actual), '3.052955237038944311');
   assert.equal(formatFlopAmount(policyCeiling), '2.994771945618745038');
-  assert.ok(actual >= parseFlopAmount('3.05'));
+  assert.ok(actual >= parseFlopAmount('3.05')); 
 });
 
 test('counts actual miner-paid compute, not the full escrow, against the daily spend cap', async () => {

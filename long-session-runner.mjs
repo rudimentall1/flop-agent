@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { recordEndpointFailure, readMinerQuarantine, writeMinerQuarantine } from './miner-pool.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -252,11 +253,16 @@ function routeMinimumEscrow(report) {
   return values.reduce((max, value) => value > max ? value : max, 0n);
 }
 
-function captureSettledResponse(fetchImpl, captured) {
+function captureSettledResponse(fetchImpl, captured, endpoint) {
   return async (input, init) => {
     const response = await fetchImpl(input, init);
     let url;
     try { url = new URL(typeof input === 'string' ? input : input.url); } catch { return response; }
+    if (url.pathname.endsWith('/session/turn') && response.status === 500) {
+      const detail = (await response.clone().text().catch(() => '')).slice(0, 300);
+      const failure = recordEndpointFailure(readMinerQuarantine(), endpoint, 500, Date.now(), detail);
+      if (failure.cooldownUntil !== null) writeMinerQuarantine(failure.state);
+    }
     if (url.pathname.endsWith('/session/close') && response.ok) {
       const body = await response.clone().json().catch(() => null);
       let request = {};
@@ -302,7 +308,7 @@ export async function runLongSessionTask({
   }
 
   const capturedSettlements = [];
-  const trackedFetch = captureSettledResponse(fetchImpl, capturedSettlements);
+  const trackedFetch = captureSettledResponse(fetchImpl, capturedSettlements, state.endpoint);
   let longSession;
   try {
   const runtimeConfig = {

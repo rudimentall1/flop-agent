@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { isMinerQuarantined, quarantineMiner, readMinerQuarantine, scorePoolCandidate } from './miner-pool.mjs';
+import { isEndpointQuarantined, isMinerQuarantined, quarantineMiner, readMinerQuarantine, recordEndpointFailure, scorePoolCandidate } from './miner-pool.mjs';
 import { assertPaidPreflight, estimateSettlementFee, hasConfirmedCooperativeHistory, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -212,6 +212,15 @@ async function probeMinerSessionOffer(endpoint, miner = null) {
   }
   const result = assessMinerOfferProbe(response.status, body);
   if ([400, 500, 503].includes(response.status) && miner) quarantineMiner(miner, response.status, text.slice(0, 180));
+  if (response.status === 500) {
+    const result = recordEndpointFailure(readMinerQuarantine(), endpoint, 500, Date.now(), text.slice(0, 240));
+    if (result.cooldownUntil !== null) {
+      const temp = '/opt/flop-agent/data/miner-quarantine.json.' + process.pid + '.tmp';
+      fs.writeFileSync(temp, JSON.stringify(result.state, null, 2) + '\n', { mode: 0o600 });
+      fs.renameSync(temp, '/opt/flop-agent/data/miner-quarantine.json');
+      fs.chmodSync('/opt/flop-agent/data/miner-quarantine.json', 0o600);
+    }
+  }
   if (!result.eligible) {
     throw new Error(`${result.reason}${text ? `: ${text.slice(0, 300)}` : ''}`);
   }
@@ -595,6 +604,8 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     const routeCandidates = selectRoutableOffers(candidateRows, model, escrowCap, requiredOfferDurationSeconds, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE, { allowUnknownReliability: true, softReliability: true })
       .filter(candidate => !avoidMiners.has(candidate.offer.miner))
       .filter(candidate => !isMinerQuarantined(quarantineState, candidate.offer.miner))
+      .filter(candidate => !isEndpointQuarantined(quarantineState, candidate.endpoint))
+      .filter(candidate => Number(candidate.capacity_free_slots ?? 0) > 0)
       .filter(candidate => BigInt(candidate.offer.expiry) > minCandidateExpiry);
     const rankedRouteCandidates = routeCandidates.map(candidate => {
       const stats = reliabilityByMiner.get(candidate.offer.miner);
@@ -630,9 +641,14 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     const failures = [];
     const seenMiners = new Set();
     const searchStartedAt = Date.now();
+    let prelockQueue500Count = 0;
     for (const candidate of candidates) {
       const miner = candidate.offer.miner;
       const endpoint = candidate.endpoint;
+      if (isEndpointQuarantined(readMinerQuarantine(), endpoint)) {
+        failures.push(`${miner}: endpoint ${endpoint} is in temporary HTTP 500 quarantine`);
+        continue;
+      }
       if (seenMiners.has(miner)) continue;
       if (seenMiners.size >= ROUTE_MAX_CANDIDATES || Date.now() - searchStartedAt > ROUTE_BUDGET_MS) {
         failures.push(`route search limit reached after ${seenMiners.size} miners of ${candidates.length} candidates`);
@@ -741,7 +757,15 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, nonceUsed };
         break;
       } catch (error) {
-        failures.push(`${miner}: ${error.message}`);
+        const detail = String(error?.message ?? error);
+        failures.push(`${miner}: ${detail}`);
+        if (/HTTP 500[\s\S]{0,500}Pre-lock queue deadline exceeded before vLLM lock|Pre-lock queue deadline exceeded before vLLM lock/i.test(detail)) {
+          prelockQueue500Count += 1;
+          if (prelockQueue500Count >= 2) {
+            failures.push('STOP: repeated HTTP 500 Pre-lock queue deadline exceeded before vLLM lock; no further candidate opens this tick');
+            break;
+          }
+        }
       }
     }
     if (!selectedRoute) {

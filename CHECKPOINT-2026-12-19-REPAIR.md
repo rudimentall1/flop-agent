@@ -265,4 +265,6 @@ Production changes:
 
 Read-only production check found the 0.46-FLOP channel is the only currently journaled orphaned channel with an SLA large enough for the 17-turn workflow. Older open orphaned channels with `maxTurns=3` are deliberately not adopted by this workflow.
 
-Validation after these changes: **143/143 tests passed**, including strict candidate selection and reconstruction of a live LongSession from an existing open channel. `recover-channel.mjs` remains untouched; refund cap remains 0.17 FLOP. No inference has yet been completed on the 0.46-FLOP channel; reattachment and the 90-second window must still be exercised by the next run.
+Validation after these changes: **144/144 tests passed**, including strict candidate selection, reconstruction of a live LongSession from an existing open channel, and normalization of the on-chain `BF16` precision enum to registry precision code `2`. `recover-channel.mjs` remains untouched; refund cap remains 0.17 FLOP. No inference has yet been completed on the 0.46-FLOP channel; reattachment and the 90-second window must still be exercised by the next run.
+
+The channel's storage precision is encoded as `BF16`, while the finalized model registry/offer uses precision code `2`; the reattachment guard normalizes this representation before comparing it. This prevents a false mismatch during adoption.

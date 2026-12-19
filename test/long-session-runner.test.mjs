@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -403,8 +403,8 @@ test('adopts an orphaned open channel using its original session seed without op
   const decodePolicyHash = new Uint8Array([9, 10]);
   const escrow = 460000000000000000n;
   const record = { channel: channelId, miner, escrow: escrow.toString(), sessionSeed: `0x${'11'.repeat(32)}`, state: 'orphaned', turns: 0 };
-  const opened = { state: 'Open', agent: wallet, miner, agentKey, enclaveKey, modelHash, measuredRoot, decodePolicyHash, precision: 8, escrow, lockedComputeConsumed: 0n, transcriptRef: null, maxTurns: 1024, openedAt: 1000n, maxDuration: 1800n, pricePerGn: 5n };
-  const state = { pair: { address: wallet }, miner, endpoint: 'https://m62.flopmesh.com', selectedOffer: { offer: { enclaveKey } }, identity: { modelHash, measuredRoot, decodePolicyHash, precision: 8 } };
+  const opened = { state: 'Open', agent: wallet, miner, agentKey, enclaveKey, modelHash, measuredRoot, decodePolicyHash, precision: 'BF16', escrow, lockedComputeConsumed: 0n, transcriptRef: null, maxTurns: 1024, openedAt: 1000n, maxDuration: 1800n, pricePerGn: 5n };
+  const state = { pair: { address: wallet }, miner, endpoint: 'https://m62.flopmesh.com', selectedOffer: { offer: { enclaveKey } }, identity: { modelHash, measuredRoot, decodePolicyHash, precision: 2 } };
   const key = { publicKey: agentKey };
   const channelSession = { turnsVerified: () => 0, aggregateGn: () => 0n };
   const computeChannel = {
@@ -432,4 +432,10 @@ test('adopts an orphaned open channel using its original session seed without op
   assert.equal(longSession.live.record.state, 'open');
   assert.equal(record.note.includes('zero compute'), true);
   assert.equal(calls.filter(call => call[0] === 'connect').length, 1);
+});
+
+test('precision matching normalizes the on-chain BF16 enum to the registry precision code', () => {
+  assert.equal(precisionMatches('BF16', 2), true);
+  assert.equal(precisionMatches('BFLOAT16', '2'), true);
+  assert.equal(precisionMatches('FP8', 2), false);
 });

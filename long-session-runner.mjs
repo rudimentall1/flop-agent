@@ -439,6 +439,14 @@ function captureSettledResponse(fetchImpl, captured, { endpoint, miner, model })
   };
 }
 
+export function precisionMatches(left, right) {
+  const normalize = value => {
+    const text = String(value).trim().toUpperCase();
+    return text === 'BF16' || text === 'BFLOAT16' ? '2' : text;
+  };
+  return normalize(left) === normalize(right);
+}
+
 export function findReportForChannel(reportDir, channelId) {
   const target = String(channelId).toLowerCase();
   if (!reportDir || !fs.existsSync(reportDir)) return null;
@@ -505,7 +513,7 @@ export async function adoptOrphanedOpenChannel({ candidate, longSession, journal
     && asHex(opened.modelHash) === asHex(state.identity.modelHash)
     && asHex(opened.measuredRoot) === asHex(state.identity.measuredRoot)
     && asHex(opened.decodePolicyHash) === asHex(state.identity.decodePolicyHash)
-    && Number(opened.precision) === Number(state.identity.precision)
+    && precisionMatches(opened.precision, state.identity.precision)
     && asHex(opened.enclaveKey) === asHex(state.selectedOffer?.offer?.enclaveKey ?? state.selectedOffer?.offer?.enclave_key)
     && opened.escrow === escrow
     && BigInt(opened.lockedComputeConsumed ?? 0n) === 0n

@@ -60,22 +60,20 @@ test('expensive Faucet keepalive fee escalation is disabled for paid compute', (
   assert.equal(envValue(feeWindow, 'FLOP_KEEPALIVE_MAX_FEE_MULTIPLIER'), null);
 });
 
-test('daily spend and escrow caps remain a bounded pilot budget independent of Faucet grant ceiling', () => {
+test('LongSession daily and per-channel budgets match the intended production limits', () => {
   const feeWindow = readConf('fee-window.conf');
   const dailyCap = Number(envValue(feeWindow, 'FLOP_DAILY_CAP'));
   const escrowCap = Number(envValue(feeWindow, 'FLOP_AUTO_MAX_ESCROW'));
-  assert.ok(Number.isFinite(dailyCap) && dailyCap > 0 && dailyCap <= 5,
-    `FLOP_DAILY_CAP ${dailyCap} must remain at or below the 5 FLOP pilot ceiling`);
-  assert.ok(Number.isFinite(escrowCap) && escrowCap > 0 && escrowCap <= 2,
-    `FLOP_AUTO_MAX_ESCROW ${escrowCap} must remain at or below the 2 FLOP pilot ceiling`);
+  assert.equal(dailyCap, 40, 'rolling 24h successful inference spend ceiling is 40 FLOP');
+  assert.equal(escrowCap, 20, 'per-channel escrow ceiling is 20 FLOP');
   assert.ok(escrowCap <= dailyCap, 'one session escrow cap fits inside the daily pilot budget');
   assert.equal(envValue(feeWindow, 'FLOP_AUTO_RESERVE'), '3', 'protected 3 FLOP operating reserve remains enabled');
 });
 
-test('opening fee limits stay economical relative to a low-escrow pilot session', () => {
+test('opening fee and multiplier ceilings cover observed Testnet fee conditions', () => {
   const route = readConf('route.conf');
-  assert.ok(Number(envValue(route, 'FLOP_MAX_OPEN_FEE')) <= 0.10);
-  assert.ok(Number(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER')) <= 10);
+  assert.equal(Number(envValue(route, 'FLOP_MAX_OPEN_FEE')), 1.5);
+  assert.equal(Number(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER')), 150);
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
 });
 

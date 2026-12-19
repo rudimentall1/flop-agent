@@ -97,14 +97,14 @@ export async function filterUnusedSignedOffers(offers, { runtime, miner, matches
   return unused;
 }
 
-export async function openLongSessionWithNonceRetry({ open, journal, api, initialEntryCount = 0, maxRetries = 1 }) {
+export async function turnWithOfferNonceRetry({ turn, journal, api, initialEntryCount = 0, maxRetries = 1, failedOpenAttempts = [] }) {
   let entryCursor = initialEntryCount;
   let retries = 0;
-  const failedOpenAttempts = [];
   while (true) {
     try {
-      const session = await open();
-      return { session, failedOpenAttempts, attempts: retries + 1 };
+      const result = await turn();
+      const snapshot = await captureLockedJournalSnapshot(journal);
+      return { result, entryCount: snapshot.entries.length, attempts: retries + 1 };
     } catch (error) {
       const message = String(error?.message ?? error);
       if (!/OfferNonceUsed/i.test(message)) throw error;
@@ -113,7 +113,6 @@ export async function openLongSessionWithNonceRetry({ open, journal, api, initia
       entryCursor = snapshot.entries.length;
       const failed = [...newEntries].reverse().find(entry => entry.kind === 'open'
         && entry.status === 'failed' && /OfferNonceUsed/i.test(String(entry.reason ?? '')));
-      await journal.release();
       if (!failed?.channel || failed.finalizedFee?.dispatchFailed !== true) {
         throw new Error(`DISPATCH_FAILED: OfferNonceUsed without finalized failed-open journal evidence: ${message}`, { cause: error });
       }
@@ -128,7 +127,7 @@ export async function openLongSessionWithNonceRetry({ open, journal, api, initia
         reason: String(failed.reason),
       });
       if (retries >= maxRetries) {
-        throw new Error(`DISPATCH_FAILED: miner offer nonce was consumed again after ${retries + 1} open attempts; no channel was created`, { cause: error });
+        throw new Error(`DISPATCH_FAILED: miner offer nonce was consumed again after ${retries + 1} turn attempts; no channel was created`, { cause: error });
       }
       retries += 1;
     }
@@ -587,18 +586,14 @@ export async function runLongSessionTask({
     turnTimeoutSeconds, walletEvidence: true, beforeSpend, runtime,
     expectedOfferEnclaveKey: state.selectedOffer?.offer?.enclaveKey,
   };
-  const opened = await openLongSessionWithNonceRetry({
-    open: () => computeChannel.LongSession.open(openOptions), journal, api,
-    initialEntryCount: initialJournalSnapshot.entries.length, maxRetries: 1,
-  });
-  longSession = opened.session;
-  failedOpenAttempts = opened.failedOpenAttempts;
+  longSession = await computeChannel.LongSession.open(openOptions);
   } catch (error) {
     await journal.release();
     const dispatchFailed = /OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed/i.test(String(error?.message ?? error));
     throw new Error(`${dispatchFailed ? 'DISPATCH_FAILED' : 'PRE_SUBMIT'}: long-session initialization failed: ${error.message}`, { cause: error });
   }
 
+  let journalEntryCursor = (await captureLockedJournalSnapshot(journal)).entries.length;
   const taskHash = createHash('sha256').update(`${model}\n${ask.prompt}`).digest('hex');
   const sessionRunId = randomUUID();
   const outputs = [];
@@ -654,7 +649,12 @@ for (let step = 1; step <= maxTurns; step += 1) {
       seed,
     });
     try {
-      result = await longSession.turn(envelope, { requestId });
+      const turnAttempt = await turnWithOfferNonceRetry({
+        turn: () => longSession.turn(envelope, { requestId }),
+        journal, api, initialEntryCount: journalEntryCursor, maxRetries: 1, failedOpenAttempts,
+      });
+      result = turnAttempt.result;
+      journalEntryCursor = turnAttempt.entryCount;
       setCachedTemperature(temperatureIdentity, temperature, { ttlMs: temperatureCacheTtlMs });
       preferredTemperature = temperature;
       lastErr = null;

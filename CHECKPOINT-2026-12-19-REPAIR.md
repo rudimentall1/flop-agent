@@ -238,3 +238,11 @@ Fix now in production source:
 Validation: **141/141 tests passed**; includes nonce filtering, one retry after journal + chain absence proof, and no retry if a channel exists or finalized failure evidence is missing. `recover-channel.mjs` unchanged; refund cap remains 0.17 FLOP. No further paid attempt has been launched with this change yet.
 
 Autopilot state is deliberately `blocked`, `failureClass=offer_nonce_race`, with a 15-minute retry backoff while this change is published. All five timers remain active.
+
+### 2026-12-19 — Retry moved to the actual channel-purchase call
+
+A final SDK call-path review found that `LongSession.open()` only initializes the session; the channel purchase is performed inside the first `LongSession.turn()` via `runTurn -> servable -> buy -> openChannelWithOffer`. The bounded retry is therefore attached to `longSession.turn()`, not to `LongSession.open()`.
+
+The turn wrapper now catches only `OfferNonceUsed`, reads the newly appended failed-open journal entry, requires `finalizedFee.dispatchFailed=true`, verifies the channel is absent from chain storage, and then retries the same unserved request once on the same LongSession instance. It retains the journal lock; the SDK's turn queue is reset after a rejected pre-service open. The next purchase re-runs the filtered offer list and requests a fresh signed offer if needed. Failed open attempts remain separately recorded and excluded from paid settlement aggregation. If the second dispatch also fails, it emits `DISPATCH_FAILED` and requires manual review; it is never mislabeled as pre-submit.
+
+This supersedes the earlier draft in this checkpoint that placed the retry around `LongSession.open()`. No paid retry has been launched yet. Validation after moving the retry to the actual first-turn call: **141/141 tests passed**; `node --check` passed. Recovery script hash remains unchanged.

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DROPIN = join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-agent-autopilot.service.d');
+const UNITS = join(HERE, '..', 'deploy', 'systemd', 'units');
 
 function readConf(name) {
   return readFileSync(join(DROPIN, name), 'utf8');
@@ -69,4 +70,32 @@ test('daily cap must cover the faucet 100 FLOP rolling ceiling so grants are nev
   assert.ok(Number.isFinite(dailyCap) && dailyCap >= 100,
     `FLOP_DAILY_CAP ${dailyCap} must cover the faucet agent ceiling of 100 FLOP / rolling 24 h`);
   assert.ok(Number.isFinite(escrowCap) && escrowCap <= dailyCap, 'escrow cap fits inside the daily cap');
+});
+
+// SDK >= 0.17 (first line exposing computeChannel.LongSession) ships in CLI >= 0.12.x.
+function cliMajorMinor(dir) {
+  const match = String(dir ?? '').match(/flop-cli\/(\d+)\.(\d+)/);
+  return match ? [Number(match[1]), Number(match[2])] : null;
+}
+
+test('LongSession (fee-window.conf) requires a CLI pin >= 0.12 in route.conf', () => {
+  const feeWindow = readConf('fee-window.conf');
+  const route = readConf('route.conf');
+  if (envValue(feeWindow, 'FLOP_USE_LONG_SESSION') !== '1') return;
+  const version = cliMajorMinor(envValue(route, 'FLOP_CLI_DIR'));
+  assert.ok(version !== null, 'route.conf must pin FLOP_CLI_DIR');
+  assert.ok(version[0] > 0 || version[1] >= 12,
+    `FLOP_CLI_DIR ${envValue(route, 'FLOP_CLI_DIR')} predates computeChannel.LongSession (SDK >= 0.17, CLI >= 0.12)`);
+});
+
+test('every unit and drop-in pins the same FLOP_CLI_DIR as route.conf (no cross-module CLI drift)', () => {
+  const route = readConf('route.conf');
+  const canonical = envValue(route, 'FLOP_CLI_DIR');
+  assert.ok(canonical !== null, 'route.conf pins FLOP_CLI_DIR');
+  const recoverService = readFileSync(join(UNITS, 'flop-recover.service'), 'utf8');
+  const match = recoverService.match(/^Environment=FLOP_CLI_DIR=(.+)$/m);
+  assert.ok(match, 'flop-recover.service pins FLOP_CLI_DIR');
+  assert.equal(match[1].trim(), canonical,
+    `flop-recover.service uses ${match[1].trim()} while route.conf uses ${canonical}; ` +
+    'recovery must run the same CLI as the autopilot or escrow refunds fail on live runtimes');
 });

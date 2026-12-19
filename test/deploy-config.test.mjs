@@ -99,3 +99,13 @@ test('every unit and drop-in pins the same FLOP_CLI_DIR as route.conf (no cross-
     `flop-recover.service uses ${match[1].trim()} while route.conf uses ${canonical}; ` +
     'recovery must run the same CLI as the autopilot or escrow refunds fail on live runtimes');
 });
+
+test('paid preflight test escrow cap matches the direct and autopilot session caps', () => {
+  const feeWindow = readConf('fee-window.conf');
+  const testEscrow = Number(envValue(feeWindow, 'FLOP_MAX_TEST_ESCROW_FLOP'));
+  const directEscrow = Number(envValue(feeWindow, 'FLOP_MAX_ESCROW'));
+  const autoEscrow = Number(envValue(feeWindow, 'FLOP_AUTO_MAX_ESCROW'));
+  assert.ok(Number.isFinite(testEscrow) && testEscrow > 0, 'FLOP_MAX_TEST_ESCROW_FLOP must be configured');
+  assert.equal(testEscrow, directEscrow, 'one-test paid preflight cap must match the direct escrow cap');
+  assert.equal(testEscrow, autoEscrow, 'one-test paid preflight cap must match the autopilot escrow cap');
+});

@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { recordMinerFailure, activeQuarantines, isMinerQuarantined, scorePoolCandidate } from '../miner-pool.mjs';
+
+test('TTL quarantine records 400/500/503 with exponential cooldown and reason', () => {
+  const state = {};
+  const first = recordMinerFailure(state, 'miner-a', 503, 1_000, 'offer busy');
+  assert.equal(first.failureCount, 1);
+  assert.equal(first.reason, 'HTTP 503: offer busy');
+  assert.equal(first.cooldownUntil, 1_000 + 10 * 60_000);
+  const second = recordMinerFailure(first.state, 'miner-a', 503, 2_000, 'still busy');
+  assert.equal(second.cooldownUntil, 2_000 + 20 * 60_000);
+  const third = recordMinerFailure(second.state, 'miner-b', 400, 2_000, 'bad request');
+  assert.equal(third.cooldownUntil, 2_000 + 30 * 60_000);
+  const fourth = recordMinerFailure(third.state, 'miner-c', 500, 2_000, 'server error');
+  assert.equal(fourth.cooldownUntil, 2_000 + 60 * 60_000);
+});
+
+test('expired cooldown returns miner to rotation without deleting history', () => {
+  const state = { miners: { 'miner-a': { cooldownUntil: 5_000, reason: 'HTTP 503', failureCount: 2 } } };
+  assert.equal(isMinerQuarantined(state, 'miner-a', 4_999), true);
+  assert.equal(isMinerQuarantined(state, 'miner-a', 5_000), false);
+  assert.deepEqual(activeQuarantines(state, 5_000), {});
+  assert.equal(state.miners['miner-a'].failureCount, 2);
+});
+
+test('pool score admits missing reliability with a soft penalty and respects buffer affordability', () => {
+  const unknown = scorePoolCandidate({ httpStatus: 200, freeSlots: 8, minEscrow: 0.5, freeBalance: 5, reserve: 3, reliability: null });
+  const known = scorePoolCandidate({ httpStatus: 200, freeSlots: 8, minEscrow: 0.5, freeBalance: 5, reserve: 3, reliability: 0.7 });
+  assert.equal(unknown.eligible, true);
+  assert.equal(unknown.reliabilityKnown, false);
+  assert.ok(unknown.score < known.score);
+  assert.equal(scorePoolCandidate({ httpStatus: 200, freeSlots: 8, minEscrow: 2.01, freeBalance: 5, reserve: 3 }).eligible, false);
+  assert.equal(scorePoolCandidate({ httpStatus: 503, freeSlots: 8, minEscrow: 0.5, freeBalance: 5, reserve: 3 }).eligible, false);
+});
+
+test('previously timed-out and refunded miner can be held in TTL quarantine without a permanent avoid entry', () => {
+  const result = recordMinerFailure({}, 'miner-timeout', 'timeout', 10_000, 'prior channel timed out; refund confirmed');
+  assert.equal(result.cooldownUntil, 10_000 + 2 * 60 * 60_000);
+  assert.match(result.reason, /timeout.*refund confirmed/);
+});

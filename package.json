@@ -11,7 +11,8 @@
     "faucet:claim": "node faucet-agent-claim.mjs --auto",
     "faucet:preflight": "node faucet-agent-claim.mjs --preflight",
     "monitor": "node monitor.mjs",
-    "market:scan": "node market-scan.mjs"
+    "market:scan": "node market-scan.mjs",
+    "pool:preflight": "node pool-preflight.mjs"
   },
   "dependencies": {
     "@flop-labs/client": "0.2.1",

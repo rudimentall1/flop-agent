@@ -20,10 +20,13 @@ cp -r deploy/systemd/dropin/flop-agent-autopilot.service.d \
       /etc/systemd/system/flop-agent-autopilot.service.d
 cp -r deploy/systemd/dropin/flop-agent-autopilot.timer.d \
       /etc/systemd/system/flop-agent-autopilot.timer.d
+cp -r deploy/systemd/dropin/flop-faucet.service.d /etc/systemd/system/  # .d dir
+cp -r deploy/systemd/dropin/flop-faucet.timer.d /etc/systemd/system/
 
 # 3. Reload and enable
 systemctl daemon-reload
-systemctl enable --now flop-agent-autopilot.timer flop-faucet.timer flop-agent-monitor.timer
+systemctl enable --now flop-agent-autopilot.timer flop-faucet.timer \
+                  flop-agent-monitor.timer flop-recover.timer flop-watchdog.timer
 ```
 
 ## Rollback drop-ins only
@@ -36,10 +39,20 @@ systemctl daemon-reload
 
 ## Notes
 
-- `route.conf` sets `FLOP_CLI_DIR`, WS RPC, reliability score, model list, and fee caps
-  for runtime 1014049. Remove or update it when the chain runtime changes.
-- `fee-window.conf` enables block-by-block fee watching; `TimeoutStartSec=2400` gives the
-  service up to 40 minutes to find a cheap window before systemd kills it.
+- `route.conf` sets `FLOP_CLI_DIR`, WS RPC, reliability score, model list, and the **only**
+  fee caps (`FLOP_MAX_OPEN_FEE`, `FLOP_MAX_FEE_MULTIPLIER`). Remove or update it when the
+  chain runtime changes.
+- `fee-window.conf` enables block-by-block fee watching, faucet keepalive, spend caps and
+  LongSession. It **must not** set fee caps: systemd loads drop-ins alphabetically, so
+  `fee-window.conf` would silently override `route.conf` (2026-12-19 audit found this had
+  happened, capping fees at 0.7 FLOP while the chain spiked to ~1.3 FLOP).
+- **Timeout alignment (2026-12-18 incident):** `direct-auto.mjs` keeps its child alive for
+  `max(25 min, 10 × 1200 s SLA) + fee-window wait` so the SDK can finish its own on-chain
+  timeout/refund path. systemd `TimeoutStartSec` kills the whole cgroup, so it must stay
+  **strictly above** that child timeout (`TimeoutStartSec=13200` with a 420 s fee window).
+  `test/deploy-config.test.mjs` fails the build if this is ever violated again.
+- Keepalive caps (`FLOP_KEEPALIVE_MAX_OPEN_FEE=2.0`, multiplier 200) must stay **above**
+  the regular caps in `route.conf`, otherwise the keepalive branch can never activate.
 - The timer `frequency.conf` override runs the autopilot every 5 minutes (base unit: 15 min).
 - No secrets are stored in these files. Wallet key, faucet password, and state live in
   `/root/.flop/` on the production host, outside the repository.

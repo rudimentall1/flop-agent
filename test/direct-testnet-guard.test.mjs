@@ -847,14 +847,13 @@ test('requires a live miner /session/offer response before a paid open', async (
   assert.equal(assessMinerOfferProbe(200, { offer: { nonce: '123' }, minerSignature: '0x01' }).eligible, true);
 });
 
-test('paid route preflight rejects SOFT and requires HARD attestation', async () => {
+test('standard SOFT and optional HARD assurance tiers are both eligible with verified capacity', async () => {
   const { assessMinerCapacity } = await import('../direct-testnet-guard.mjs');
-  const hard = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Hard' });
-  assert.equal(hard.eligible, true);
-  assert.equal(hard.assuranceTier, 'Hard');
-  const soft = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Soft' });
-  assert.equal(soft.eligible, false);
-  assert.match(soft.reason, /SOFT settlement\/dispute path/i);
+  for (const tier of ['Soft', 'Hard']) {
+    const result = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: tier });
+    assert.equal(result.eligible, true);
+    assert.equal(result.assuranceTier, tier);
+  }
   assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n }).eligible, false);
 });
 
@@ -876,16 +875,14 @@ test('prefers the autopilot preflight miner but keeps other verified miners as f
   assert.deepEqual(prioritizePreferredRoute([a, b, c], null, null), [a, b, c]);
 });
 
-test('paid inference requires HARD assurance and positive finalized unreserved capacity', async () => {
+test('paid inference accepts the standard tier but still requires positive finalized unreserved capacity', async () => {
   const { assessMinerCapacity } = await import('../direct-testnet-guard.mjs');
-  const hard = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Hard' });
-  assert.equal(hard.eligible, true);
-  const soft = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Soft' });
-  assert.equal(soft.eligible, false);
-  assert.match(soft.reason, /HARD/i);
+  for (const tier of ['Soft', 'Hard']) {
+    assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: tier }).eligible, true);
+  }
   assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Unknown' }).eligible, false);
-  assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 0n, assuranceTier: 'Hard' }).eligible, false);
-  assert.equal(assessMinerCapacity({ fits: false, cap: 172722n, free: 35347n, assuranceTier: 'Hard' }).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 0n, assuranceTier: 'Soft' }).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: false, cap: 172722n, free: 35347n, assuranceTier: 'Soft' }).eligible, false);
 });
 
 

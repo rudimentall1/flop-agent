@@ -9,6 +9,7 @@ import {
   isRetryableIndexerError,
   parseFlopAmount,
   settlementIsConfirmed,
+  isSupportedAssuranceTier,
   settledInferenceSpendRaw,
   normalizeMailboxSignedOffer,
 } from './direct-testnet-guard.mjs';
@@ -426,8 +427,8 @@ export async function runLongSessionTask({
     const at = await api.at(head);
     const accepted = await at.query.hwCalibration.benchmarkBurstCaps(state.miner);
     const tier = accepted.isSome ? accepted.unwrap().assuranceTier?.toString?.() ?? String(accepted.unwrap().assuranceTier ?? '') : '';
-    if (tier.trim().toLowerCase() !== 'hard') {
-      throw new Error(`refusing long-session ${kind}: miner assurance tier is ${tier || 'unknown'}; HARD attestation is required until the SOFT settlement/dispute path is verified`);
+    if (!isSupportedAssuranceTier(tier)) {
+      throw new Error(`refusing long-session ${kind}: miner assurance tier is ${tier || 'unknown'}; expected the standard SOFT or optional HARD tier`);
     }
   };
 

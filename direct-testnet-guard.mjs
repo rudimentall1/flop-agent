@@ -330,6 +330,10 @@ export function effectivePreflightEscrow(selectedOffer) {
   return values.reduce((max, value) => value > max ? value : max, 0n);
 }
 
+export function isSupportedAssuranceTier(assuranceTier) {
+  return ['soft', 'hard'].includes(String(assuranceTier ?? '').trim().toLowerCase());
+}
+
 export function assessMinerCapacity(capacity) {
   if (!capacity || typeof capacity !== 'object') {
     return { eligible: false, reason: 'finalized miner capacity is unavailable or unsupported' };
@@ -344,8 +348,8 @@ export function assessMinerCapacity(capacity) {
   }
   const assuranceTier = String(capacity.assuranceTier ?? '').trim();
   const normalizedTier = assuranceTier.toLowerCase();
-  if (normalizedTier !== 'hard') {
-    return { eligible: false, reason: `miner assurance tier is ${assuranceTier || 'unknown'}; paid inference requires HARD attestation until the SOFT settlement/dispute path is verified`, cap, free, assuranceTier };
+  if (!isSupportedAssuranceTier(assuranceTier)) {
+    return { eligible: false, reason: `miner assurance tier is ${assuranceTier || 'unknown'}; expected the standard SOFT or optional HARD tier`, cap, free, assuranceTier };
   }
   if (capacity.fits !== true || cap <= 0n || free <= 0n) {
     return { eligible: false, reason: capacity.reason ?? 'miner has no positive unreserved calibrated capacity', cap, free, assuranceTier };

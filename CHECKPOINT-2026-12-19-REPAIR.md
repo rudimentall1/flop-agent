@@ -90,3 +90,17 @@ Canonical active systemd drop-ins are now `route.conf`, `fee-window.conf`, `zz-i
 ### Honest current status
 
 The program logic and spending limits are now safer and internally consistent. Local reconciliation can proceed, and the autopilot can monitor/recheck. **The agent has not yet demonstrated a new paid session** because no HARD-tier route appeared among the 45 live candidates. Do not mark the project as revenue-producing or count a voucher increase as cash income. The next valid milestone is a live HARD route followed by a finalized cooperative positive-miner-payment settlement and matching voucher delta.
+
+## 2026-12-19 — Correction: restore standard SOFT routing
+
+The earlier HARD-only policy was incorrect and contradicted FLOP's published verification/security documentation. Public Testnet and initial mainnet target the TEE-independent path; SOFT is the standard supported tier, while HARD/TEE is optional and intended for confidential workloads. The HARD-only checks in `assessMinerCapacity` and the LongSession pre-spend hook therefore excluded the normal miner pool and made the agent wait for a tier it was not supposed to require.
+
+Corrected in production:
+- `assessMinerCapacity` now accepts explicit `Soft` and `Hard` assurance tiers, while still requiring positive finalized capacity and positive unreserved headroom. Unknown/missing tiers remain rejected.
+- LongSession's immediate pre-spend check now accepts either supported tier and still rejects unknown assurance states.
+- Tests cover standard SOFT eligibility and optional HARD eligibility, while retaining the finalized capacity checks.
+- The scored-phase guard remains enabled. Production `direct-testnet.mjs` pins activation block `448897`; the last report's finalized block was `1627760`, so the activation height had already been crossed.
+
+Official source correction: FLOP's Official Links page, last updated 2026-12-17, says voucher earning began 2026-11-30; the Testnet opening before that date was unscored and receives no backfill. The older 2026-11-24 Testnet overview/FAQ still says unscored opening and does not reflect the later activation. Do not treat the stale overview as current phase status.
+
+Validation after correction: `node --check` passed for both changed runtime modules; production `npm test` passed 123/123. No paid transaction was initiated by this code edit.

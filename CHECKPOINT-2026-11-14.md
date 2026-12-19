@@ -15,7 +15,7 @@ Priority is to find a genuinely reachable, eligible miner/session endpoint and e
 
 - Remote device ID: `f2a306d7-d954-4e01-8103-74d693015d55`.
 - Working directory: `/opt/flop-agent`.
-- Existing wallet address: `[WALLET_ADDRESS_REDACTED]`.
+- Existing wallet address: `5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB`.
 - Existing credential file: `/root/.flop/devnet-gateway-key`, mode `0600`, root-owned. It is expired; preserve it until a replacement is actually issued and validated. Never print or copy its value into logs/chat.
 - Never request or expose wallet mnemonic/private key/API key in chat. Any signing must happen locally in a hidden terminal prompt.
 - Do not create a new wallet/identity to bypass the existing wallet's allowance.

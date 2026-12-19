@@ -2,7 +2,7 @@
 
 ## Wallet
 - Network: FLOP Testnet
-- Address: [WALLET_ADDRESS_REDACTED]
+- Address: 5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB
 - Last confirmed faucet grant: 10 FLOP
 - Grant tx: 0x69cb904a5e43076934f08e006f8b0c8077fe50fc7ebe3f1c300a755c56f01779
 - Local grant confirmedAt: 2026-12-02T17:37:12.106Z
@@ -113,3 +113,24 @@ cp backups/pre-feewindow-*/direct-*.mjs . && cp backups/pre-feewindow-*/direct-t
 - agent_spend_missing -> previously a 24 h wait. NOW: re-poll every 5 min. The worker re-checks qualifying settlement before signing, so no requests are sent until spend exists.
 - The docs do not specify any "failed nonces in queue order" rule.
 - Tests: 56/56. Backup: backups/pre-nonce-*.
+
+---
+## 2026-12-08: agent working again (Claude). First session after the fix: +10.19 Agent Voucher (27.44 -> 37.63)
+Channel 0x2fde336d... escrow 10.189, minerPaid 8.661, settled/PAID at block 1076890. 15% of escrow is NOT refunded (it is the protocol cut), so only vouchers == escrow count.
+
+### Root causes found today
+1. The public RPC (https://testnet.flop.network over HTTP) answers 429 from Cloudflare -> autopilot reported "no_verified_route" without ever reaching a miner. Fix: FLOP_TESTNET_READ_RPC=wss://..., connect retries (connectWithRetry), 429 classified as rpc_unavailable.
+2. Reliability filter 0.55 left 1-2 candidates. Fix: FLOP_MIN_RELIABILITY_SCORE=0.1 (still sorted best-first, every candidate fully verified), route search limited to 15 miners / 80 s.
+3. Fee multiplier is back to 1.0 (runtime 1014049), opening fee ~0.012 FLOP; caps tightened to 0.2 FLOP / 15x (keepalive 1.0 / 90x).
+4. Runtime 1014049 reserves miner capacity per channel: opening on a miner with full capacity fails with computeChannel.MinerCapacityFullyReserved (D-0542), fee spent, no channel. Fix: readMinerCapacity() check in route selection AND in beforeOpen; if it still fails, the miner is avoided for 20 min (state.avoidMiners / FLOP_AVOID_MINERS) and the retry is immediate (failureClass capacity_race), after the explorer confirms that no channel was opened.
+5. direct-testnet.mjs crashed after every settled session with "u8aToHex is not defined" -> no evidence report, autopilot stuck in manual_reconcile_required (also happened on Dec 5). Fixed + regression test.
+6. Faucet worker: "fetch failed" before signing was stored as a refusal (24h wait) and the real grants (Dec 5 07:07, Dec 6 13:49 UTC, 10 FLOP each) were unknown to it. Now reconcileGrantFromChain() reads faucet batchAll transfers from the explorer; a lost response counts as unknown (same nonce).
+7. no_verified_route is rechecked after 5 min instead of 15.
+
+### Config
+- /etc/systemd/system/flop-agent-autopilot.service.d/route.conf (new): FLOP_CLI_DIR=0.11.1 (SDK 0.16.0), WS read RPC, reliability 0.1, models 4b,8b,1.7b, caps. fee-window.conf unchanged. Faucet worker still uses CLI 0.10.8 on purpose.
+- Rollback: rm /etc/systemd/system/flop-agent-autopilot.service.d/route.conf && systemctl daemon-reload; code: backups/pre-route-*, backups/pre-capacity-*.
+- Tests 62/62.
+
+### State
+- free FLOP 0.50 (reserve), Agent voucher 37.63. Next refill: faucet worker retries (503 faucet_busy = Flop Labs queue); after a grant the autopilot opens the next session automatically.

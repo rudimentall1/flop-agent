@@ -13,7 +13,7 @@ Use the existing agent wallet to purchase inference directly from eligible FLOP 
 
 - RPC: `wss://testnet.flop.network`
 - Genesis: `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800` — exact match.
-- Existing wallet: `[WALLET_ADDRESS_REDACTED]`.
+- Existing wallet: `5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB`.
 - Wallet and password files are local, root-owned, mode 0600. No secrets were printed or transmitted to chat.
 - Model: requested `qwen/qwen3-4b`; chain registry `Qwen/Qwen3-4B`, version 1, precision code 2 (BF16).
 - First completed route: miner `5HEnkk3g5dPohgLGbbiPaP4cnqbJpuJzZ8WowmgEgzi6Aog1`, endpoint `https://s7.v7k2m9x4.flop.surf.computer`, discovered through Ask Surf. Its proof and offer were independently verified; Ask Surf is not represented as FLOP Labs.

@@ -1,15 +1,3 @@
-> **Repository status (2026-12-07):** Production source and tests have been imported without changing the live /opt/flop-agent installation. The original source directory was not a Git repository, so no previous Git history existed. See [production import inventory](docs/PRODUCTION-INVENTORY.md) and [session checkpoint](docs/SESSION-CHECKPOINT.md). This public repository is a development boundary; commits do not deploy to production.
-
-## Latest operating snapshot — 2026-12-07
-
-A read-only preflight at finalized block 1007608 verified a qualified Qwen3-14B route: miner 5CMV6XE1R1nCoc2wCdni6Hy2GFJ4T55QAdbwbYHsaTUjrqRr at https://m37.flopmesh.com, reliability score 0.7182, calibrated, endpoint proof v2 verified, effective minimum escrow 1.25 FLOP and 19 free slots. That offer expired at block 1008202; the later finalized head reached 1008273, so this is historical route evidence, not a currently verified live offer.
-
-At the preflight snapshot, the opening fee was 6.77789379860645894 FLOP. A later read-only fee check at block 1008273 returned multiplier 1036.142387764421413528, above both the normal cap 65 / 0.7 FLOP and keepalive cap 200 / 2.0 FLOP. No transaction or inference was submitted; fresh offer discovery and a lower fee multiplier are required before any paid run. The bounded autopilot default model order now includes Qwen3-14B first. Its escrow ceiling is clamped to the direct-session cap (currently 20 FLOP on the host), even if FLOP_AUTO_MAX_ESCROW is configured higher.
-
-Routing fixes now keep signed-offer verification pinned to the official mailbox, use FLOPMesh only for discovery/endpoint metadata, pair mirror endpoints with official signed offers, and iterate multiple nonces per miner. The isolated development lockfile now uses ws 8.23.1; npm audit reports zero vulnerabilities. Latest suite: 61 tests passed.
-
-These follow-up changes are published to GitHub main in commit 61ad2fa; CI passed. They are not deployed. The live /opt/flop-agent installation and systemd timers were not changed.
-
 # FLOP Agent — Devnet Gateway + Testnet Direct Miner
 
 This project keeps the existing Devnet Gateway client and adds a separate, fail-closed direct Testnet miner route. It is an agent client, not a GPU miner or validator.
@@ -19,7 +7,7 @@ This project keeps the existing Devnet Gateway client and adds a separate, fail-
 ### Direct FLOP Testnet route
 
 - Public Testnet RPC and pinned genesis verified: `wss://testnet.flop.network`, genesis `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800`.
-- Existing wallet is used: `[WALLET_ADDRESS_REDACTED]`. Its encrypted keystore and password remain local, mode `0600`; neither is printed or copied.
+- Existing wallet is used: `5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB`. Its encrypted keystore and password remain local, mode `0600`; neither is printed or copied.
 - Miner discovery uses the official mailbox as primary and FLOPMesh as fallback: `https://mailbox.testnet.flop.network/api/session-offers` and `https://flopmesh.com/api/session-offers`.
 - The agent filters for fresh, routable offers with capacity, model match, duration and escrow fit. It ranks candidates using on-chain reliability facts from the mailbox feed, then independently checks calibration, SDK signature validation, endpoint v2 proof, enclave key and model identity.
 - First completed session used miner `5HEnkk3g5dPohgLGbbiPaP4cnqbJpuJzZ8WowmgEgzi6Aog1` via Ask Surf and minted 0.01 Agent voucher units.
@@ -58,7 +46,7 @@ This checks the wallet, pinned RPC/genesis, on-chain model identity, miner calib
 Paid direct request uses the verified activation block 448897 by default. First run `direct-status`, then use:
 
 ```bash
-node agent.mjs direct-ask qwen/qwen3-14b "prompt" \
+node agent.mjs direct-ask qwen/qwen3-4b "prompt" \
   --confirm-escrow 5 \
   --max-open-fee <FLOP-cap-from-preflight> \
   --confirm-chain-fees
@@ -251,3 +239,18 @@ cat reports/monitor-latest.json
 - Existing evidence includes two local successful cooperative Testnet settlement reports, completed before the latest grant; latest user-supplied FLOPScan snapshot showed 3.6347 FLOP wallet balance, 15.01 Agent vouchers, and 4/8 channels settled. Those pre-grant settlements do not satisfy the post-grant refill condition.
 - Validation: `npm test` **41/41 PASS**; `node --check` passed for `direct-testnet-guard.mjs`, `direct-auto.mjs`, `faucet-agent-claim.mjs` and `monitor.mjs`. Manual agent and monitor runs confirmed `networkRequestsSent=0` / skip reasons during the active backoffs. No paid transaction or Faucet claim was submitted by this hardening change.
 - All three systemd timers remain enabled and active: Faucet every 5 minutes, direct autopilot every 15 minutes, monitor every 30 minutes. Project directories are not Git repositories; no repository was initialized and no commits are claimed.
+
+## Latest operational status — 2026-12-18
+
+The restoration checkpoint is documented in [CHECKPOINT-2026-12-18.md](CHECKPOINT-2026-12-18.md). The direct-session child and systemd timeouts now allow the SDK to wait for the block-based channel SLA and run its own refund path; the recovery script scope regression and partial reliability pagination failure are fixed. All 65 tests pass. A read-only Qwen3-14B route through m58 passed production preflight with the existing caps (20 FLOP escrow, 40 FLOP/day, 1.5 FLOP opening fee, 150x multiplier, 0.1 reliability floor). However, the prior 20 FLOP channel on m55 was still Open at 05:05 UTC on 2026-12-18 (finalized block 1569932 at 05:06 UTC; SLA deadline 1571071). Autopilot remains correctly blocked until the recovery timer confirms that channel has closed/refunded. No new paid transaction was submitted.
+
+
+## Current operational gate — 2026-12-18
+
+The active autopilot now uses the isolated CLI 0.12.3 / SDK 0.17.2 installation at `/root/.local/share/flop-cli/0.12.3`.
+
+A payable route must have positive finalized unreserved capacity **and HARD calibration**, a fresh live `POST /session/offer` response, verified model/endpoint proof, and exact agreement between the parent preflight miner/endpoint and the child `direct-ask` route. A gateway catalog outage falls back to the finalized on-chain model registry. These are fail-closed checks; they do not increase spending limits.
+
+SOFT is the default miner tier, but FLOP's current public docs still say its end-to-end settlement/dispute lane is not fully wired. On 2026-12-18 we observed a SOFT channel snapshot cap of zero despite a positive empirical miner cap; it could not settle positive work. Therefore the autopilot temporarily rejects SOFT for paid inference until the protocol path is live and an end-to-end SOFT settlement is verified. Current ready endpoint-ad sample: 62 SOFT, 0 HARD. No new paid session is safe until a HARD route appears and the existing 20 FLOP SOFT channel is refunded.
+
+Latest implementation verification: `npm test` 70/70 PASS; Node syntax checks PASS. See `CHECKPOINT-2026-12-18.md` for current channel IDs, refund evidence, exact limits, route blockers and resume procedure. Historical 2026-12-02 and older setup values above are retained as history and must not override this current gate.

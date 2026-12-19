@@ -87,3 +87,38 @@
 - No miner/validator deployment, no additional wallet, no Faucet bypass, no undocumented RPC endpoint, no speculative spend.
 - Keep the 5-minute Faucet, 15-minute direct-autopilot and 30-minute monitor timers enabled; local backoff gates decide when external requests are permitted.
 - Root project and context directories are not Git repositories. Do not initialize Git or claim commits exist.
+
+## 2026-12-18 — Recovery status
+
+- [x] Restore `openFromExplorer` scope in `recover-channel.mjs`; recovery service no longer crashes.
+- [x] Preserve successful reliability API pages across transient 503s, with retry and explicit partial status.
+- [x] Capture the actual miner from timed-out child output and add a temporary avoidance entry.
+- [x] Extend child/systemd wall-clock limits so the SDK can reach the on-chain SLA/refund path.
+- [x] Run full test suite: 65/65 passing; verify a read-only Qwen3-14B alternate route through m58.
+- [ ] Reconcile the still-Open m55 channel (20 FLOP escrow) after finalized SLA expiry; verify the refund/closure on explorer.
+- [ ] Confirm autopilot's next run after reconciliation completes a paid inference, cooperative settlement and positive Agent Voucher delta.
+
+
+## 2026-12-18 06:55 UTC — Current blocker after route repair
+
+### Completed
+- [x] Make miner-capacity reads fail closed and reject non-positive unreserved capacity.
+- [x] Require live miner `/session/offer` HTTP 200 before an open and repeat the check immediately before transaction submission.
+- [x] Pin direct-ask child to the exact miner/endpoint approved by the parent autopilot preflight.
+- [x] Temporarily require HARD tier for payable inference because the current SOFT settlement/dispute lane is not yet fully wired and a new SOFT channel snapshot cap was zero.
+- [x] Fall back to the finalized on-chain model registry when the Gateway catalog is empty.
+- [x] Upgrade isolated CLI/SDK to 0.12.3/0.17.2 and configure autopilot to use it.
+- [x] Full tests 70/70; syntax checks pass.
+
+### P0 — external protocol/market dependency
+- [ ] Reconcile/refund the open SOFT channel `0xd32af24b5a42867838f3dbf1f4d3583c882a3a5fef68650455213e7ad5747044` (20 FLOP escrow; last confirmed finalized block 1573421; SLA deadline 1574106) before any new paid request.
+- [ ] Wait for a live HARD-tier miner offer with a positive finalized unreserved cap and live endpoint `/session/offer` proof. Last endpoint-ad sample: 62 ready endpoints, all SOFT, zero HARD.
+- [ ] Resume after FLOP confirms SOFT settlement/dispute is implemented, OR a HARD provider is advertised and passes every guard; verify finalized cooperative settlement and positive Agent Voucher delta.
+
+### Guardrails
+- Do not weaken the HARD, live-offer, capacity, nonce, reliability, model proof, escrow, opening-fee, reserve or daily-cap rules to force a paid transaction.
+- No new wallet, no miner/validator installation, no unrelated service restart.
+
+### Balance snapshot — 2026-12-18 06:56 UTC
+- Agent Voucher balance 166.521916582532657758 FLOP-equivalent, unchanged from Dec 16; incremental rewards since the last successful report: 0.
+- Free wallet balance 65.980801291720648952 FLOP; reserved 1 FLOP; current SOFT channel escrow 20 FLOP remains locked until SLA timeout/refund at deadline block 1574106.

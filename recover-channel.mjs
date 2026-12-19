@@ -22,19 +22,21 @@ const execute = auto || process.argv.includes('--execute');
 const EXPLORER_API = 'https://testnet.flopscan.io';
 let state = null;
 let channelIds = [];
-if (auto) {
-  try { state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { process.exit(0); }
-  if (!['manual_reconcile_required', 'running', 'blocked'].includes(state?.status)) process.exit(0);
-  const { channelIdsFromState } = await import('./direct-testnet-guard.mjs');
-  // The autopilot state is not always enough: when a run is killed by its timeout the channel id never
-  // reaches the state (seen 2026-12-16, 20 FLOP stuck). Also ask the explorer for this wallet's open channels.
-  // Fail closed: if the explorer cannot be read, never conclude that nothing is open.
-  const openFromExplorer = async () => fetch(`${EXPLORER_API}/api/compute-channels?agent=${encodeURIComponent(WALLET_ADDRESS)}`, { signal: AbortSignal.timeout(15000) })
+const openFromExplorer = async () => fetch(`${EXPLORER_API}/api/compute-channels?agent=${encodeURIComponent(WALLET_ADDRESS)}`, { signal: AbortSignal.timeout(15000) })
     .then(r => r.ok ? r.json() : null).then(j => (Array.isArray(j?.data) ? j.data : null))
     .then(rows => rows ? rows.filter(r => /open|pending/i.test(String(r?.status ?? r?.state ?? '')) && r?.channelId).map(r => String(r.channelId).toLowerCase()) : null)
     .catch(() => null);
+if (auto) {
+  try { state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { process.exit(0); }
+  if (!['manual_reconcile_required', 'running', 'blocked'].includes(state?.status)) process.exit(0);
+  const { channelIdsFromState, parseIgnoredOpenChannels } = await import('./direct-testnet-guard.mjs');
+  // The autopilot state is not always enough: when a run is killed by its timeout the channel id never
+  // reaches the state (seen 2026-12-16, 20 FLOP stuck). Also ask the explorer for this wallet's open channels.
+  // Fail closed: if the explorer cannot be read, never conclude that nothing is open.
   const discovered = await openFromExplorer();
-  channelIds = [...new Set([...channelIdsFromState(state), ...(discovered ?? [])])];
+  const ignored = new Set(parseIgnoredOpenChannels().map(id => id.toLowerCase()));
+  channelIds = [...new Set([...channelIdsFromState(state), ...(discovered ?? [])])]
+    .filter(id => !ignored.has(String(id).toLowerCase()));
   if (channelIds.length === 0) {
     // Nothing open per the explorer: release a state frozen on an ambiguous operation so the autopilot resumes.
     if (discovered !== null && state?.status === 'manual_reconcile_required' && state?.failureClass === 'ambiguous_paid_operation') {

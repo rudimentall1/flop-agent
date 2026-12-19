@@ -136,7 +136,7 @@ This section records observed configuration, not a guarantee of future availabil
 ### Testnet Faucet automation — observed configuration
 - Script: `/opt/flop-agent/faucet-auto.sh`.
 - Existing wallet keystore: `/root/.flop/testnet-wallet-sr25519.json`.
-- Expected wallet address: `[WALLET_ADDRESS_REDACTED]`.
+- Expected wallet address: `5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB`.
 - Password file: `/root/.flop/faucet-password`, observed permissions `0600`, root-owned.
 - Script reads the password into `FLOP_PW` and passes `--password-env FLOP_PW` to `@flop-labs/cli@0.10.0`.
 - Do not print the password or keystore contents.
@@ -186,3 +186,21 @@ This section supersedes operational assumptions in the dated 2026-11-27 audit ab
 3. Produce and persist one real paid inference with cooperative finalized settlement after the latest grant and miner payment >=0.5 FLOP.
 4. After both the post-grant spend and 24-hour gate are satisfied, read current Faucet limits and request a refill only if the official Agent lane remains open.
 5. Keep all status, evidence, changes and tests in this context, task and decision files. The project directories remain non-Git; do not initialize Git without authorization.
+
+## Current operational checkpoint — 2026-12-18
+
+See `/opt/flop-agent/CHECKPOINT-2026-12-18.md` for the incident and repair log. The current blocker is one 20 FLOP Open channel on miner m55 after a child-process wall-clock timeout; do not clear manual reconciliation or start another paid session before finalized closure/refund. The recovery script scope bug is fixed; its systemd timer now executes successfully. The direct-session child timeout is 207 minutes and systemd TimeoutStartSec is four hours to leave the SDK alive through the block-based SLA/refund path. Read-only Qwen3-14B preflight found a verified alternate m58 route under the unchanged production controls. The 65-test suite passes.
+
+
+## 2026-12-18 06:55 UTC — Zero-voucher incident and HARD-only guard
+
+- Root cause: paid routes were treating a positive empirical SOFT calibration cap as sufficient. A new SOFT channel on m61 had an on-chain calibration snapshot cap of 0; the current SDK's finalized settleable allowance therefore remains 0 and positive inference work cannot be cooperatively settled. FLOP's current docs describe SOFT as the default miner path but state its end-to-end settlement/dispute lane is not fully wired yet; the currently wired settlement path is attested.
+- Repaired direct routing: capacity reads fail closed, HTTP `/session/offer` is checked before funding and again immediately before open, HARD tier is required temporarily for payable channels, and child `direct-ask` is pinned to the exact miner/endpoint chosen by autopilot. Actual submitted miner is stored on failure. Empty Gateway catalog falls back to the finalized model registry.
+- Installed isolated CLI 0.12.3 / SDK 0.17.2 and configured autopilot with `FLOP_CLI_DIR=/root/.local/share/flop-cli/0.12.3`. Full test suite 70/70 and syntax checks pass. Existing spending caps are unchanged.
+- Latest open channel: `0xd32af24b5a42867838f3dbf1f4d3583c882a3a5fef68650455213e7ad5747044`, m61, escrow 20 FLOP, SOFT snapshot cap 0. Last read 06:53 UTC at finalized block 1573421, SLA deadline 1574106. Keep manual reconciliation until timeout/refund is confirmed.
+- Current endpoint-ad sample: 62 ready ads, all SOFT and no HARD. No further paid launch until a HARD provider is available or FLOP confirms SOFT settlement is implemented. Reward success requires finalized settlement plus positive Agent Voucher delta.
+- Full details and official docs: `/opt/flop-agent/CHECKPOINT-2026-12-18.md`.
+
+### Balance refresh — 2026-12-18 06:56 UTC
+- Finalized block 1573475: free native balance 65.980801291720648952 FLOP, reserved 1 FLOP, Agent voucher balance 166.521916582532657758 FLOP-equivalent. Voucher balance exactly matches the last successful Dec 16 report, so new earnings since then are zero.
+- SOFT channel `0xd32af24b5a42867838f3dbf1f4d3583c882a3a5fef68650455213e7ad5747044` remains Open with 20 FLOP locked; deadline 1574106; snapshot cap 0. Do not retry until protocol timeout/refund is finalized.

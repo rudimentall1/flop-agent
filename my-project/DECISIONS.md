@@ -79,3 +79,28 @@ Evidence:
 - Test suite 41/41 passed; modified files passed Node syntax checks.
 - Official CLI 0.10.8 reported Testnet trial enrollment ended; local Gateway health/models were reachable but BearerAuth/x402 is required for estimate/completion.
 - No Git repository exists in either project directory; no commits made.
+
+## 2026-12-18 — Recovery of timed-out Testnet sessions
+
+- Do not retry an ambiguous paid operation while any channel for the Agent wallet is Open. Let the recovery worker timeout/refund it after finalized SLA expiry, then verify closure before resuming.
+- Record the actual miner chosen by the child process, not only the preceding preflight candidate; avoid a miner involved in an ambiguous timeout for two hours.
+- Keep the existing safety limits: 20 FLOP escrow cap, 40 FLOP/day, 1.5 FLOP opening fee, 150x multiplier and 0.1 reliability floor. Do not weaken offer, nonce, calibration, endpoint-proof or reliability checks to force a route.
+- Keep the SDK child alive for the block-based SLA/refund path; wall-clock timeout must exceed the observed chain SLA duration and systemd must exceed the child timeout.
+
+
+## 2026-12-18 — Do not pay through unqualified SOFT channels
+
+Decision:
+- Temporarily require HARD calibration for payable inference until the current Testnet SOFT settlement/dispute lane is fully wired and verified end to end.
+- Reject unknown/failed capacity reads, non-positive unreserved capacity, stale/busy miner offers, and child routes that differ from the parent preflight.
+- Resolve model identity from finalized on-chain registry when the Gateway catalog is empty.
+- Do not clear the open m61 channel's manual-reconciliation state before verified timeout/refund. Do not open a new paid channel while any wallet channel remains open.
+
+Reason:
+- A 2026-12-18 channel on a SOFT miner had `channelCalibrationSnapshots.capGflopsPerSec = 0` despite a positive accepted empirical cap, making the current SDK's settlement allowance zero. FLOP docs state SOFT end-to-end settlement/dispute is not fully wired yet. Paying for further SOFT sessions would risk another 20 FLOP timeout and zero voucher.
+
+Evidence:
+- Chain channel `0xd32af24b5a42867838f3dbf1f4d3583c882a3a5fef68650455213e7ad5747044`.
+- 62 current ready endpoint ads checked at finalized chain state: 62 SOFT, 0 HARD.
+- Full `npm test`: 70/70 PASS; syntax checks pass.
+- No spending caps raised.

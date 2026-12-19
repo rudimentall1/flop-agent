@@ -65,10 +65,10 @@ The previous paid-route preflight admitted both SOFT and HARD miner assurance ti
 
 Canonical active systemd drop-ins are now `route.conf`, `fee-window.conf`, `zz-ignore-legacy-open-channels.conf`, and the existing memory override. Conflicting duplicate drop-ins have been backed up and renamed `.disabled-20261219T-revenue-fix` so systemd no longer loads them.
 
-- Maximum per-session escrow: 2 FLOP (direct, autopilot, and preflight caps aligned).
-- Daily spend ceiling: 5 FLOP.
-- Protected free-balance reserve: 3 FLOP.
-- Opening fee ceiling: 0.10 FLOP; fee multiplier ceiling: 10.
+- Maximum per-session escrow: 20 FLOP (direct, autopilot, and preflight caps aligned).
+- Rolling 24-hour successful inference spend ceiling: 40 FLOP.
+- Protected free-balance reserve: 3 FLOP; separate on-chain reserved minimum: 1 FLOP.
+- Opening fee ceiling: 1.5 FLOP; fee multiplier ceiling: 150, matching observed Testnet fees around 0.94–1.16 FLOP and multiplier near 99.
 - Expensive keepalive fee escalation disabled; no premium opening-fee bypass for faucet/refill activity.
 - Model scope: Qwen3-14B only, because it is the only model with ready endpoint ads in the latest snapshot.
 - Route scan: up to 120 candidates / 600 seconds. LongSession remains enabled (three independent work turns).
@@ -104,3 +104,8 @@ Corrected in production:
 Official source correction: FLOP's Official Links page, last updated 2026-12-17, says voucher earning began 2026-11-30; the Testnet opening before that date was unscored and receives no backfill. The older 2026-11-24 Testnet overview/FAQ still says unscored opening and does not reflect the later activation. Do not treat the stale overview as current phase status.
 
 Validation after correction: `node --check` passed for both changed runtime modules; production `npm test` passed 123/123. No paid transaction was initiated by this code edit.
+
+
+## 2026-12-19 — LongSession limits restored
+
+The 5 FLOP daily cap, 2 FLOP session cap, 0.10 FLOP opening-fee ceiling and 10x multiplier were overly restrictive for the observed Testnet conditions and conflicted with the LongSession workflow. The active systemd policy and deployment templates now use 40 FLOP rolling 24-hour successful-inference spend, 20 FLOP maximum per channel, 1.5 FLOP maximum opening/transaction fee, 150 maximum fee multiplier, and a 3 FLOP free-balance reserve. The 1 FLOP on-chain reserved minimum remains separate. SOFT/HARD assurance, finalized positive unreserved capacity, exact signed-offer identity, endpoint proof, nonce checks and cooperative-settlement verification remain unchanged. Production and repository test suites passed 128/128. This policy change does not itself prove a paid session; count success only after finalized cooperative settlement and positive Agent Voucher delta.

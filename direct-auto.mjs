@@ -480,9 +480,10 @@ async function main() {
     '--max-open-fee', formatFlopAmount(MAX_OPEN_FEE),
     '--confirm-chain-fees',
   ], TIMEOUT_MS, {
-    // Preferred only: direct-ask verifies this route first and falls through to other miners.
+    // Pin paid execution to the exact miner+endpoint checked by this preflight.
     FLOP_PREFERRED_MINER: preflight.miner,
     FLOP_PREFERRED_ENDPOINT: preflight.endpoint,
+    FLOP_PREFERRED_MINER_ONLY: '1',
   });
   const verified = execution.code === 0 ? latestSuccessfulReport(startedAt - 1000) : null;
   if (verified) {

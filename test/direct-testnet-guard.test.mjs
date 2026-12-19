@@ -988,3 +988,15 @@ test('zero-turn pre-lock queue rejection can retry another miner without a manua
   assert.equal(directAutoProbeDecision(state, now).run, true);
   assert.equal(evaluateDirectAutoRun({ freeBalance: 20n, escrow: 1n, openFee: 1n, maxOpenFee: 2n, reserve: 3n, dailySpent: 0n, dailyCap: 5n, state, now }).run, true);
 });
+
+
+test('preferred-only route selection pins both miner identity and endpoint', async () => {
+  const { restrictPreferredRoute } = await import('../direct-testnet-guard.mjs');
+  const a = { offer: { miner: '5MinerA' }, endpoint: 'https://m1.example' };
+  const b = { offer: { miner: '5MinerB' }, endpoint: 'https://m2.example' };
+  const bAlt = { offer: { miner: '5MinerB' }, endpoint: 'https://m2-alt.example' };
+  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://m2.example'), [b]);
+  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://m2-alt.example'), [bAlt]);
+  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://wrong.example'), []);
+  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5Missing', 'https://m1.example'), []);
+});

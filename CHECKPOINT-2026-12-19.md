@@ -1,29 +1,43 @@
-# FLOP Agent — Production Checkpoint (2026-12-19)
+# FLOP Agent — checkpoint 2026-12-19
 
-## Scope and safety
-- Production runtime: `/opt/flop-agent`; Git working copy: `/opt/flop-agent-gitwork`.
-- Keep all work isolated to this project. Do not disturb other nodes, bots, scripts, or services.
-- Do not restart the four intentionally stopped continuous low-value refund processes. Do not modify `recover-channel.mjs` or the recovery service/timer without a separate explicit request.
-- Preserve the 3 FLOP reserve. No refund transactions or unverified recovery actions.
+## Paths and deployment
+- Production: `/opt/flop-agent`
+- Git publication worktree: `/opt/flop-agent-gitwork`
+- Service: `flop-agent-autopilot.service`; timer cadence: 5 minutes.
+- Keep `flop-recover` and `recover-channel.mjs` unchanged. Recovery refund cap remains 0.17 FLOP.
 
-## Code and verification
-- Synced the current production source into the Git working copy, including direct autopilot, testnet guards, LongSession runner/metering, adaptive temperature, miner pool/preflight, and associated tests.
-- Production verification on 2026-12-19: `npm test` **111 passed, 0 failed**; `node --check` passed for the six runtime/test modules checked during the deployment pass.
-- Latest autopilot service configuration is recorded in `/etc/systemd/system/flop-agent-autopilot.service.d/zzzz-reliable-agent.conf` (host-local, intentionally not committed): open-fee cap 1.5 FLOP, fee multiplier cap 150, reserve 3 FLOP, max escrow 100 FLOP, daily cap 300 FLOP, LongSession enabled, route candidate cap 120.
+## Code fixes completed
+- SOFT and HARD miner assurance tiers are both accepted when finalized capacity is positive and unreserved.
+- Fixed LongSession budget integration: SDK expects the absolute ceiling and subtracts its journal debit itself. The old code passed a pre-subtracted remainder and double-counted historical journal debit.
+- The SDK's `opening escrow ... would pass the lifetime budget` check is classified as a pre-submit failure, not an ambiguous paid operation.
+- Zero-turn `Pre-lock queue deadline exceeded before vLLM lock` failures are recorded as `miner_queue_busy`; that miner is avoided for two hours and the agent may retry another miner. The channel remains orphaned for normal timeout refund; no manual refund is initiated.
+- New route-pinning fix: autopilot passes `FLOP_PREFERRED_MINER_ONLY=1`; direct-ask must use the exact miner AND endpoint selected by preflight. If that exact route is no longer valid, it fails before opening rather than silently switching to another miner.
 
-## Timer/service state at last production inspection (2026-12-19)
-- `flop-agent-autopilot.timer`: active.
-- `flop-faucet.timer`: active.
-- `flop-recover.timer`: active; left unchanged.
-- `flop-agent-autopilot.service`: running/activating from 07:00:09 UTC at the last state read; a `direct-ask` child was executing Qwen3-14B against miner `5EeojAPLT8CkFTq66EBEuUUwtW7MDT9hFLSzx1kC6aC9Tgtp` at `https://m48.flopmesh.com`.
-- Selected escrow: 81.216466684532843892 FLOP; estimated open fee: 1.092056286485090783 FLOP; pre-run free balance: 85.358522971017934675 FLOP.
-- At the last read, `sessionId` and `openTx` were not yet recorded. No settlement receipt or positive Agent Voucher delta had been verified. This is an in-progress attempt, **not an earning result**. Recheck runtime state before taking further action.
+## Relevant commits already on GitHub main
+- `b5d30b9` — allow retry after a fresh route is verified.
+- `2045656` — pass absolute journal budget to LongSession.
+- `a1596c0` — retry zero-turn miner queue failures safely.
+- The exact miner+endpoint route-pinning patch is in the production tree and is pending its own commit/push at this checkpoint.
 
-## Reward accounting
-- Count rewards only after finalized cooperative settlement and an independently measured positive Agent Voucher balance delta.
-- Do not infer voucher earnings from an open channel, submitted request, miner response, or escrow amount.
-- Earlier confirmed balance in the 2026-12-18 checkpoint was 166.521916582532657758 FLOP-equivalent; no new earning should be claimed without a newer finalized balance read.
+## Current bounded policy
+- Maximum escrow/session: 2 FLOP.
+- Daily journal budget cap: 5 FLOP.
+- Protected reserve: 3 FLOP.
+- Maximum channel-opening fee: 1.5 FLOP.
+- Maximum fee multiplier: 150.
+- Current account balance at last verified preflight was 76.6443 FLOP before the second channel open.
+- Do not raise the daily cap or fee caps automatically.
 
-## Repository hygiene
-- Production `/opt/flop-agent` is not itself a Git checkout. `/opt/flop-agent-gitwork` is the connected checkout for `https://github.com/rudimentall1/flop-agent.git`.
-- Do not commit wallet material, environment files, runtime reports/state, logs, backups, node_modules, or host-local systemd configuration.
+## Failed paid-route attempts — do not report as successful inference
+1. Channel `0xea5b0f20aa0171233117755936963fb2525163e914bfdbe1ed65cb2fa9c74470`, miner `5DJRKDKxWGR1ZAHZAsSyBuR7HbZZUFgyz51PhVq9kPmTmZK5`, endpoint `m55.flopmesh.com`, escrow 0.45 FLOP, open tx `0x5469befd02640b611a0317c32d48116e9bcdccb133c7926ad217a8e9f7cf0746`. Explorer confirmed channel open. Report `reports/direct-testnet-1797683491984.json`: zero turns, miner paid 0, voucher delta 0; miner returned `Pre-lock queue deadline exceeded before vLLM lock`. Journal marks channel orphaned with no verified turns; leave it for timeout refund.
+2. Channel `0xe7391fab734c546343648801cff273c775891cd7b460c1a6e7f9d0b3482806eb`, miner `5Cok1XjtrNotSHmTNEHts1fLN8rN4gSoUxekw3yigKRA8rvz`, endpoint `m11.flopmesh.com`, escrow 1.15 FLOP, open tx `0x0af23876dbb6dcd00d5db65d50bec64baf4865b647d4577b91bdb0044a0bbba7`. Explorer confirmed channel open, payment locked, evidence NONE. Report `reports/direct-testnet-1797684059451.json`: zero turns, miner paid 0, voucher delta 0; same pre-lock queue deadline error. Journal marks channel orphaned with no verified turns; leave it for timeout refund.
+
+## Spend guard / next run
+- Daily journal debit after the two attempts: 4.74 FLOP out of 5.00; only 0.26 FLOP remains, below the 0.45 FLOP minimum channel escrow. The next attempt should be blocked before opening a channel unless a verified refund is credited or the daily budget rolls over. Do not bypass this guard.
+- Current autopilot state: `blocked`, failure class `miner_queue_busy`; both failed miners are in `avoidMiners` for two hours.
+- The exact route-pinning patch prevents future preflight/execution miner mismatch. Run tests before committing/pushing it.
+- Both channels remain open/orphaned until timeout. Do not call manual refund. Existing recovery timer may act only when the fee is within the unchanged 0.17 FLOP cap.
+- No verified `computeChannel.Settled` + `assets.Issued` same-block event has been confirmed for these attempts. Agent Voucher delta from these attempts is zero.
+
+## Required proof for success
+Only mark a paid inference as successful after confirming: channel closed; cooperative settlement finalized; positive miner payment; finalized settlement tx; matching `computeChannel.Settled` and `assets.Issued` in the same block; positive Agent Voucher balance delta.

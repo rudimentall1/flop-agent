@@ -371,6 +371,14 @@ export function prioritizePreferredRoute(candidates, preferredMiner, preferredEn
   return rows;
 }
 
+// Fail-closed execution: the paid child must use the exact route that autopilot preflight verified.
+export function restrictPreferredRoute(candidates, preferredMiner, preferredEndpoint) {
+  if (!preferredMiner) return [];
+  return (candidates ?? []).filter(candidate =>
+    candidate?.offer?.miner === preferredMiner &&
+    (!preferredEndpoint || candidate?.endpoint === preferredEndpoint));
+}
+
 export function resolveModelHashHint(catalogModel, registryModelHash) {
   const valid = value => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
   if (valid(catalogModel?.model_hash)) {

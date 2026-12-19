@@ -29,6 +29,7 @@ import {
   assessMinerCapacity,
   assessMinerOfferProbe,
   prioritizePreferredRoute,
+  restrictPreferredRoute,
   resolveModelHashHint,
   offerNoncePreflightAllowed,
   isValidLongSessionOfferTurnLimit,
@@ -633,11 +634,11 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     );
     // Explicit single-miner mode is fail-closed: never silently route a paid ask to another miner.
     const candidates = process.env.FLOP_PREFERRED_MINER_ONLY === '1'
-      ? prioritizedCandidates.filter(candidate => candidate.offer.miner === preferredMiner)
+      ? restrictPreferredRoute(prioritizedCandidates, preferredMiner, preferredEndpoint)
       : prioritizedCandidates;
     if (candidates.length === 0) {
       throw new Error(process.env.FLOP_PREFERRED_MINER_ONLY === '1'
-        ? `PRE_SUBMIT: preferred-only miner ${preferredMiner ?? '(unset)'} has no verified ${model} offer; no other miner will be tried. ${discoveryStatus}`
+        ? `PRE_SUBMIT: preferred-only route ${preferredMiner ?? '(unset)'} @ ${preferredEndpoint ?? '(unset)'} has no verified ${model} offer; no other miner or endpoint will be tried. ${discoveryStatus}`
         : `No verified ${model} offers fit escrow ${formatFlopAmount(escrowCap)} FLOP after endpoint-recommended escrow and reliability filters. ${discoveryStatus}`);
     }
 

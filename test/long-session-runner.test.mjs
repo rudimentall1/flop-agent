@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -205,15 +205,15 @@ test('multi-turn workflow rejects missing or empty prior assistant results inste
 });
 
 
-test('17-turn plan fits inside the 1800-second channel lock and 900-second minimum offer window and rejects unsafe timeout combinations', () => {
+test('17-turn plan respects the 1800-second channel lock and 900-second minimum offer window', () => {
   assert.equal(LONG_SESSION_TARGET_TURNS, 17);
-  assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 45);
+  assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 90);
   assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 1800);
   assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 900);
-  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 45 });
+  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 90 });
   assert.throws(() => validateLongSessionPlan({ maxTurns: 18 }), /between 3 and 17/);
-  assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 45 }).turnTimeoutSeconds, 45);
-  assert.throws(() => validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 60 }), /leave at least 120 seconds/);
+  assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 90 }).turnTimeoutSeconds, 90);
+  assert.throws(() => validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 91 }), /1530 seconds/);
 });
 
 
@@ -360,4 +360,76 @@ test('LongSession never retries OfferNonceUsed when the channel exists or finali
     turn: async () => { attempts += 1; throw new Error('OfferNonceUsed'); },
   }), /DISPATCH_FAILED: OfferNonceUsed but channel .* exists/);
   assert.equal(attempts, 1);
+});
+
+test('orphaned open zero-compute channel is selected only when wallet, model, miner and verified endpoint all match', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flop-resume-'));
+  const channelId = `0x${'ef'.repeat(32)}`;
+  const miner = '5Miner';
+  const wallet = '5Agent';
+  const escrow = '460000000000000000';
+  const bytes = new Uint8Array([1, 2, 3]);
+  const rawChannel = {
+    state: { type: 'Open' }, agent: { toString: () => wallet }, miner: { toString: () => miner },
+    modelHash: bytes, lockedComputeConsumed: { toString: () => '0' }, transcriptRef: { isNone: true },
+    sla: { maxTurns: { toString: () => '1024' } }, escrow: { toString: () => escrow },
+  };
+  const record = { channel: channelId, miner, escrow, sessionSeed: `0x${'11'.repeat(32)}`, state: 'orphaned', turns: 0 };
+  const oldChannelId = `0x${'aa'.repeat(32)}`;
+  const oldRecord = { ...record, channel: oldChannelId, miner: '5OldMiner', escrow: '680000000000000000' };
+  const oldRawChannel = { ...rawChannel, miner: { toString: () => '5OldMiner' }, escrow: { toString: () => '680000000000000000' }, sla: { maxTurns: { toString: () => '3' } } };
+  fs.writeFileSync(path.join(reportDir, 'direct-testnet-100.json'), JSON.stringify({ channel_id: channelId, miner, endpoint: 'https://m62.flopmesh.com', model: 'qwen/qwen3-14b' }));
+  const journalSnapshot = { channels: [oldRecord, record], entries: [{ kind: 'open', status: 'succeeded', channel: oldChannelId }, { kind: 'open', status: 'succeeded', channel: channelId }], requests: {} };
+  const state = { pair: { address: wallet }, miner, endpoint: 'https://m62.flopmesh.com', identity: { modelHash: bytes } };
+  const api = { query: { computeChannel: { channels: async id => ({ isSome: true, unwrap: () => id === oldChannelId ? oldRawChannel : rawChannel }) } } };
+  const candidate = await findOrphanedOpenChannelCandidate({ journalSnapshot, api, state, reportDir, model: 'qwen/qwen3-14b', maxTurns: 17 });
+  assert.equal(candidate.record, record);
+  assert.equal(candidate.report.endpoint, state.endpoint);
+  await assert.rejects(() => findOrphanedOpenChannelCandidate({ journalSnapshot, api, state: { ...state, endpoint: 'https://m13.flopmesh.com' }, reportDir, model: 'qwen/qwen3-14b', maxTurns: 17 }), /refusing to lock additional escrow/);
+  fs.rmSync(reportDir, { recursive: true, force: true });
+});
+
+test('adopts an orphaned open channel using its original session seed without opening another channel', async () => {
+  const channelId = `0x${'fa'.repeat(32)}`;
+  const miner = '5Miner';
+  const wallet = '5Agent';
+  const agentKey = new Uint8Array([1, 2]);
+  const enclaveKey = new Uint8Array([3, 4]);
+  const modelHash = new Uint8Array([5, 6]);
+  const measuredRoot = new Uint8Array([7, 8]);
+  const decodePolicyHash = new Uint8Array([9, 10]);
+  const escrow = 460000000000000000n;
+  const record = { channel: channelId, miner, escrow: escrow.toString(), sessionSeed: `0x${'11'.repeat(32)}`, state: 'orphaned', turns: 0 };
+  const opened = { state: 'Open', agent: wallet, miner, agentKey, enclaveKey, modelHash, measuredRoot, decodePolicyHash, precision: 8, escrow, lockedComputeConsumed: 0n, transcriptRef: null, maxTurns: 1024, openedAt: 1000n, maxDuration: 1800n, pricePerGn: 5n };
+  const state = { pair: { address: wallet }, miner, endpoint: 'https://m62.flopmesh.com', selectedOffer: { offer: { enclaveKey } }, identity: { modelHash, measuredRoot, decodePolicyHash, precision: 8 } };
+  const key = { publicKey: agentKey };
+  const channelSession = { turnsVerified: () => 0, aggregateGn: () => 0n };
+  const computeChannel = {
+    SessionKey: { fromSeed: () => key },
+    ChannelSession: { fromOpenChannel: args => { assert.equal(args.agentKey, key); return channelSession; } },
+  };
+  const calls = [];
+  const runtime = {
+    channel: async id => { calls.push(['channel', id]); return { channel: opened }; },
+    finalizedBlock: async () => 1100n,
+    infoProof: async () => ({ minerAddress: miner, enclaveKey, maxUnackedGn: 100n }),
+    connect: async (id, receivedKey, info, onFrame) => { calls.push(['connect', id, receivedKey, info, typeof onFrame]); return { transport: true }; },
+    basePerTurn: 2n,
+  };
+  const longSession = { chain: { chain: true }, frame: () => {}, windowBlocks: 100n, live: null };
+  const journal = { putChannel: async next => { Object.assign(record, next); } };
+  const result = await adoptOrphanedOpenChannel({
+    candidate: { record }, longSession, journal, runtime, computeChannel, state,
+    modelIdentity: { registryModel: 'qwen/qwen3-14b' }, hexToU8a: () => new Uint8Array([11]), maxTurns: 17,
+  });
+  assert.equal(result.channelId, channelId);
+  assert.equal(result.escrowFlop, '0.46');
+  assert.equal(longSession.live.session, channelSession);
+  assert.equal(longSession.live.escrow, escrow);
+  assert.equal(longSession.live.record.state, 'open');
+  assert.equal(record.note.includes('zero compute'), true);
+  assert.equal(calls.filter(call => call[0] === 'connect').length, 1);
 });

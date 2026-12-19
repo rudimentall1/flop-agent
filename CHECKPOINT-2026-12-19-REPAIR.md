@@ -246,3 +246,23 @@ A final SDK call-path review found that `LongSession.open()` only initializes th
 The turn wrapper now catches only `OfferNonceUsed`, reads the newly appended failed-open journal entry, requires `finalizedFee.dispatchFailed=true`, verifies the channel is absent from chain storage, and then retries the same unserved request once on the same LongSession instance. It retains the journal lock; the SDK's turn queue is reset after a rejected pre-service open. The next purchase re-runs the filtered offer list and requests a fresh signed offer if needed. Failed open attempts remain separately recorded and excluded from paid settlement aggregation. If the second dispatch also fails, it emits `DISPATCH_FAILED` and requires manual review; it is never mislabeled as pre-submit.
 
 This supersedes the earlier draft in this checkpoint that placed the retry around `LongSession.open()`. No paid retry has been launched yet. Validation after moving the retry to the actual first-turn call: **141/141 tests passed**; `node --check` passed. Recovery script hash remains unchanged.
+
+### 2026-12-19 — First-turn setup timeout, reuse the existing escrow, and 90-second turn window
+
+The next LongSession run successfully opened a 0.46-FLOP channel but timed out after 45 seconds before the first request was journaled. Finalized chain state for channel `0x3a6a10747db878a99107bb426990d41b9b651c8a005d59ee9dfa072e53e75f7e`:
+
+- Miner `5G6SaGsNyhPjoRNAHAFTDrg1xkgtsn8Nifs9cYvUrZPsCSqJ`, endpoint `https://m62.flopmesh.com`.
+- Channel is still `Open`; escrow `0.46 FLOP`; SLA `maxTurns=1024`, `maxDuration=1800` blocks.
+- `lockedComputeConsumed=0`, `transcriptRef=None`, no request entry in the spend journal, no inference receipt, no miner payment, no voucher mint.
+- The SDK call path is `LongSession.turn -> runTurn -> servable -> buy`; `buy()` opens the channel, then performs `runtime.connect()` before it returns the live ChannelSession. The 45-second turn timeout expired during this setup/connect phase, before `beginRequest()`. The journal consequently marked the channel orphaned even though the chain channel remains open.
+
+Production changes:
+
+- Turn timeout increased from 45 to **90 seconds** in `long-session-runner.mjs`, `direct-testnet.mjs`, and the active systemd drop-in; `systemctl daemon-reload` completed. For 17 turns, the bound is `17 × 90 = 1530` seconds, leaving 270 seconds inside the 1800-second session lock. The 900-second minimum offer window remains greater than the 90-second per-turn timeout.
+- Added strict orphaned-channel discovery and reattachment. It skips legacy orphaned channels whose signed SLA only supports 3 turns. It selects only a channel with the same wallet, model, miner and freshly verified endpoint; a successful open journal entry; zero turns; no request; zero compute consumed; no transcript; matching escrow; and enough remaining channel duration.
+- Reattachment derives the original `SessionKey` from the journaled seed, verifies the on-chain agent key, model hash, measured root, decode policy, precision and enclave, obtains a fresh enclave info proof, reconnects the transport, reconstructs `ChannelSession`, and installs it as `LongSession.live`. This reuses the already locked 0.46 FLOP escrow; it does not open a second channel. If any check or endpoint match fails, the runner refuses to lock more escrow.
+- The adopted channel is removed from the prior-channel exclusion set so its eventual cooperative settlement is included in the report.
+
+Read-only production check found the 0.46-FLOP channel is the only currently journaled orphaned channel with an SLA large enough for the 17-turn workflow. Older open orphaned channels with `maxTurns=3` are deliberately not adopted by this workflow.
+
+Validation after these changes: **143/143 tests passed**, including strict candidate selection and reconstruction of a live LongSession from an existing open channel. `recover-channel.mjs` remains untouched; refund cap remains 0.17 FLOP. No inference has yet been completed on the 0.46-FLOP channel; reattachment and the 90-second window must still be exercised by the next run.

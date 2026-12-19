@@ -24,7 +24,7 @@ const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopm
 export const LONG_SESSION_MAX_LOCK_SECONDS = 1800;
 export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 900;
 export const LONG_SESSION_TARGET_TURNS = 17;
-export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 45;
+export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 90;
 
 const LONG_SESSION_PHASES = [
   'Extract the deliverable, success criteria, constraints, assumptions and unresolved questions. Produce a concrete work plan.',
@@ -72,7 +72,7 @@ export async function captureLockedJournalSnapshot(journal) {
   await journal.acquire();
   try {
     const state = journal.state();
-    return { channels: state.channels, entries: state.entries ?? [], debit: journal.budgetDebit() };
+    return { channels: state.channels, entries: state.entries ?? [], requests: state.requests ?? {}, debit: journal.budgetDebit() };
   } catch (error) {
     await journal.release();
     throw new Error(`PRE_SUBMIT: spend journal lock/read failed before any channel purchase: ${error.message}`);
@@ -342,8 +342,8 @@ export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, 
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 64 || maxTokens > 1024) {
     throw new Error('LongSession maxTokens must be between 64 and 1024');
   }
-  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 60 || maxTurns * turnTimeoutSeconds > 780) {
-    throw new Error('LongSession turn timeout must be 15-60 seconds and leave at least 120 seconds inside the 900-second minimum offer window');
+  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 90 || maxTurns * turnTimeoutSeconds > 1530) {
+    throw new Error('LongSession turn timeout must be 15-90 seconds and total maxTurns × timeout must not exceed 1530 seconds');
   }
   return { maxTurns, maxTokens, turnTimeoutSeconds };
 }
@@ -439,6 +439,97 @@ function captureSettledResponse(fetchImpl, captured, { endpoint, miner, model })
   };
 }
 
+export function findReportForChannel(reportDir, channelId) {
+  const target = String(channelId).toLowerCase();
+  if (!reportDir || !fs.existsSync(reportDir)) return null;
+  const names = fs.readdirSync(reportDir).filter(name => /^direct-testnet-[0-9]+\.json$/.test(name));
+  names.sort((a, b) => fs.statSync(path.join(reportDir, b)).mtimeMs - fs.statSync(path.join(reportDir, a)).mtimeMs);
+  for (const name of names) {
+    try {
+      const report = JSON.parse(fs.readFileSync(path.join(reportDir, name), 'utf8'));
+      if (String(report.channel_id ?? '').toLowerCase() === target) return report;
+    } catch { /* malformed report is not adoption evidence */ }
+  }
+  return null;
+}
+
+export async function findOrphanedOpenChannelCandidate({ journalSnapshot, api, state, reportDir, model, maxTurns }) {
+  for (const record of journalSnapshot.channels ?? []) {
+    if (record.state !== 'orphaned' || Number(record.turns ?? 0) !== 0 || !record.channel || !record.sessionSeed) continue;
+    const stored = await api.query.computeChannel.channels(record.channel);
+    if (!stored.isSome) continue;
+    const channel = stored.unwrap();
+    if (channel.state.type !== 'Open' || channel.agent.toString() !== state.pair.address) continue;
+    if (asHex(channel.modelHash) !== asHex(state.identity.modelHash)) continue;
+    const maxTurnsOnChain = Number(channel.sla.maxTurns.toString());
+    if (!Number.isSafeInteger(maxTurnsOnChain) || maxTurnsOnChain < maxTurns) continue;
+
+    const channelId = String(record.channel).toLowerCase();
+    const report = findReportForChannel(reportDir, channelId);
+    const channelEntries = (journalSnapshot.entries ?? []).filter(entry => String(entry.channel ?? '').toLowerCase() === channelId);
+    const channelRequests = Object.values(journalSnapshot.requests ?? {}).filter(request => String(request.channel ?? '').toLowerCase() === channelId);
+    const openSucceeded = channelEntries.some(entry => entry.kind === 'open' && entry.status === 'succeeded');
+    const hasOtherSpend = channelEntries.some(entry => entry.kind !== 'open' || entry.status !== 'succeeded');
+    const transcriptEmpty = channel.transcriptRef?.isNone === true;
+    const safe = record.miner === state.miner
+      && channel.miner.toString() === state.miner
+      && report?.miner === state.miner
+      && report?.endpoint === state.endpoint
+      && report?.model === model
+      && Number.isSafeInteger(maxTurnsOnChain) && maxTurnsOnChain >= maxTurns
+      && BigInt(channel.escrow.toString()) === BigInt(String(record.escrow))
+      && BigInt(channel.lockedComputeConsumed.toString()) === 0n
+      && transcriptEmpty
+      && openSucceeded && !hasOtherSpend && channelRequests.length === 0;
+    if (!safe) {
+      throw new Error(`PRE_SUBMIT: orphaned open channel ${record.channel} exists for this model but does not pass strict resume checks or does not match the freshly verified miner/endpoint; refusing to lock additional escrow`);
+    }
+    return { record, report, channelId: record.channel };
+  }
+  return null;
+}
+
+export async function adoptOrphanedOpenChannel({ candidate, longSession, journal, runtime, computeChannel, state, modelIdentity, hexToU8a, maxTurns }) {
+  if (!candidate) return null;
+  const { record } = candidate;
+  const channelId = hexToU8a(record.channel);
+  const { channel: opened } = await runtime.channel(channelId);
+  const escrow = BigInt(String(record.escrow));
+  const key = computeChannel.SessionKey.fromSeed(hexToU8a(record.sessionSeed));
+  const endBlock = opened?.openedAt + opened?.maxDuration;
+  const currentBlock = await runtime.finalizedBlock();
+  const safe = opened?.state === 'Open'
+    && String(opened.agent) === state.pair.address
+    && String(opened.miner) === state.miner
+    && asHex(opened.agentKey) === asHex(key.publicKey)
+    && asHex(opened.modelHash) === asHex(state.identity.modelHash)
+    && asHex(opened.measuredRoot) === asHex(state.identity.measuredRoot)
+    && asHex(opened.decodePolicyHash) === asHex(state.identity.decodePolicyHash)
+    && Number(opened.precision) === Number(state.identity.precision)
+    && asHex(opened.enclaveKey) === asHex(state.selectedOffer?.offer?.enclaveKey ?? state.selectedOffer?.offer?.enclave_key)
+    && opened.escrow === escrow
+    && BigInt(opened.lockedComputeConsumed ?? 0n) === 0n
+    && (opened.transcriptRef === null || opened.transcriptRef === undefined)
+    && Number(opened.maxTurns) >= maxTurns
+    && endBlock - currentBlock >= longSession.windowBlocks;
+  if (!safe) throw new Error(`PRE_SUBMIT: orphaned channel ${record.channel} changed since verification; refusing new escrow`);
+
+  const info = await runtime.infoProof(opened.enclaveKey, modelIdentity);
+  if (String(info.minerAddress) !== state.miner || asHex(info.enclaveKey) !== asHex(opened.enclaveKey)) {
+    throw new Error('PRE_SUBMIT: orphaned channel miner/enclave proof does not match the pinned route');
+  }
+  const transport = await runtime.connect(channelId, key, info, frame => longSession.frame(frame));
+  const channelSession = computeChannel.ChannelSession.fromOpenChannel({
+    chain: longSession.chain, transport, enclaveKey: opened.enclaveKey, agentKey: key,
+    measuredRoot: state.identity.measuredRoot, modelIdentity,
+    maxUnackedGn: info.maxUnackedGn, basePerTurn: runtime.basePerTurn,
+  }, { channelId, decodePolicyHash: state.identity.decodePolicyHash, escrow, pricePerGn: opened.pricePerGn });
+  const adoptedRecord = { ...record, state: 'open', endBlock: endBlock.toString(), note: 'reconnected after first-turn setup timeout; zero compute and no request had been recorded' };
+  await journal.putChannel(adoptedRecord);
+  longSession.live = { channelId, key, session: channelSession, record: adoptedRecord, escrow, endBlock, maxTurns: Number(opened.maxTurns), pricePerGn: opened.pricePerGn };
+  return { channelId: record.channel, miner: state.miner, endpoint: state.endpoint, escrowFlop: formatFlopAmount(escrow) };
+}
+
 export async function runLongSessionTask({
   state, ask, model, sdk, maxFeeMultiplierRaw, dailyCapRaw,
   reportDir = '/opt/flop-agent/reports', journalRoot = '/root/.flop/long-session-journals',
@@ -450,7 +541,7 @@ export async function runLongSessionTask({
   }
   const sdkModule = await import(sdk.sdkUrl);
   const computeChannel = assertLongSessionSupport(sdkModule);
-  const { u8aToHex } = await import(sdk.polkadot.utilUrl);
+  const { u8aToHex, hexToU8a } = await import(sdk.polkadot.utilUrl);
   const { api, meter } = await refreshLongSessionChainState({ state, sdkModule, model, computeChannel, u8aToHex });
   const modelIdentity = { ...state.identity, backendModelName: state.identity.registryModel };
   const minChannelPlanck = routeMinimumEscrow(state.report);
@@ -465,6 +556,13 @@ export async function runLongSessionTask({
   const dailySpent = dailyMinerSpend(reportDir);
   const initialJournalSnapshot = await captureLockedJournalSnapshot(journal);
   const priorChannelIds = new Set(initialJournalSnapshot.channels.map(record => String(record.channel).toLowerCase()));
+  let orphanedOpenCandidate;
+  try {
+    orphanedOpenCandidate = await findOrphanedOpenChannelCandidate({ journalSnapshot: initialJournalSnapshot, api, state, reportDir, model, maxTurns });
+  } catch (error) {
+    await journal.release();
+    throw error;
+  }
   const remainingBudget = remainingSessionBudget(cap, dailySpent, initialJournalSnapshot.debit);
   if (remainingBudget < minChannelPlanck) {
     await journal.release();
@@ -593,6 +691,16 @@ export async function runLongSessionTask({
     throw new Error(`${dispatchFailed ? 'DISPATCH_FAILED' : 'PRE_SUBMIT'}: long-session initialization failed: ${error.message}`, { cause: error });
   }
 
+  let adoptedChannel = null;
+  if (orphanedOpenCandidate) {
+    try {
+      adoptedChannel = await adoptOrphanedOpenChannel({ candidate: orphanedOpenCandidate, longSession, journal, runtime, computeChannel, state, modelIdentity, hexToU8a, maxTurns });
+      priorChannelIds.delete(String(adoptedChannel.channelId).toLowerCase());
+    } catch (error) {
+      await journal.release();
+      throw new Error(`PRE_SUBMIT: existing open channel could not be safely reattached; no new channel will be opened: ${error.message}`, { cause: error });
+    }
+  }
   let journalEntryCursor = (await captureLockedJournalSnapshot(journal)).entries.length;
   const taskHash = createHash('sha256').update(`${model}\n${ask.prompt}`).digest('hex');
   const sessionRunId = randomUUID();
@@ -721,6 +829,8 @@ executionError = error;
   const report = {
     completed_at: new Date().toISOString(), session_run_id: sessionRunId, network: 'FLOP Testnet', miner: state.miner,
     endpoint: state.endpoint, model, workflow: 'long-session-17-phase-growing-context',
+    resumed_existing_channel: Boolean(adoptedChannel),
+    resumed_channel_id: adoptedChannel?.channelId ?? null,
     failed_open_attempts: failedOpenAttempts,
     channel_id: verifiedRecords.at(-1)?.channel ?? null,
     channel_ids: verifiedRecords.map(record => record.channel),

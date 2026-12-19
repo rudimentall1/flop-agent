@@ -92,7 +92,7 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '17');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TOKENS'), '512');
-  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '45');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '90');
   assert.ok(17 * 45 <= 780, 'turn budget leaves at least 120 seconds inside the 900-second minimum offer window');
   assert.match(DIRECT_TESTNET, /FLOP_USE_LONG_SESSION === '1' \? 900 : MAX_DURATION_SECONDS/,
     'preflight requires a 900-second offer window for the 17-turn execution budget');

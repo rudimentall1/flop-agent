@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DROPIN = join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-agent-autopilot.service.d');
 const UNITS = join(HERE, '..', 'deploy', 'systemd', 'units');
+const DIRECT_AUTO = readFileSync(join(HERE, '..', 'direct-auto.mjs'), 'utf8');
 
 function readConf(name) {
   return readFileSync(join(DROPIN, name), 'utf8');
@@ -82,6 +83,14 @@ function cliMajorMinor(dir) {
   const match = String(dir ?? '').match(/flop-cli\/(\d+)\.(\d+)/);
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
+
+test('autopilot restores the proven single-request inference path and keeps miner failover enabled', () => {
+  const feeWindow = readConf('fee-window.conf');
+  assert.notEqual(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1',
+    'the proven one-request direct session is the production default; LongSession stays opt-in');
+  assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY:\\s*'0'/,
+    'preflight miner is preferred but other verified miners must remain eligible');
+});
 
 test('LongSession (fee-window.conf) requires a CLI pin >= 0.12 in route.conf', () => {
   const feeWindow = readConf('fee-window.conf');

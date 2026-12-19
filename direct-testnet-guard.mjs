@@ -536,7 +536,7 @@ export function isMinerOfferUnavailable(text) {
 
 export function isCapacityRaceText(text) {
   const value = String(text ?? '');
-  return /MinerCapacityFullyReserved|D-0542|no live capacity on chain/i.test(value) ||
+  return /MinerCapacityFullyReserved|D-0542|no live capacity on chain|fully_reserved/i.test(value) ||
     isMinerOfferUnavailable(value);
 }
 

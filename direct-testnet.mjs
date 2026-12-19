@@ -50,8 +50,8 @@ const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd
 const DEFAULT_MODEL = 'qwen/qwen3-4b';
 const SCORING_ACTIVATION_BLOCK = process.env.FLOP_TESTNET_SCORING_BLOCK ?? '448897';
 const AGENT_VOUCHER_ASSET_ID = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
-const MAX_ESCROW = parseFlopAmount(process.env.FLOP_MAX_ESCROW ?? '5');
-const MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '1000000');
+const MAX_ESCROW = parseFlopAmount(process.env.FLOP_MAX_ESCROW ?? '20');
+const MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '150');
 const MIN_RELIABILITY_SCORE = Number(process.env.FLOP_MIN_RELIABILITY_SCORE ?? '0');
 if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_RELIABILITY_SCORE > 1) throw new Error('FLOP_MIN_RELIABILITY_SCORE must be between 0 and 1');
 const MAX_TOKENS = 512;

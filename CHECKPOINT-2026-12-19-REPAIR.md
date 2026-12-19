@@ -78,7 +78,7 @@ Canonical active systemd drop-ins are now `route.conf`, `fee-window.conf`, `zz-i
 
 - Read-only Qwen3-14B direct preflight checked 45 miners; **0 HARD routes** passed. Mailbox returned HTTP 200 / 1000 signed-offer rows; endpoint directory returned 445 ready ads. The candidate miners with positive finalized capacity were SOFT and correctly rejected.
 - The current market snapshot reports 62 ready endpoint ads for Qwen3-14B and zero for other models; reliability profiles unavailable in the scan. No other model had a ready endpoint route in that snapshot.
-- No inference/payment transaction was submitted during this rework. A paid session is still blocked pending a valid HARD route. The autopilot timer is intended to retry automatically on its normal cadence when new eligible offers arrive.
+- No inference/payment transaction was submitted during this rework. A paid session is still blocked pending a valid HARD route. The host-local autopilot timer is set to a 5-minute cadence (direct-auto no-route retry target is 4 minutes) so newly appearing eligible offers are rechecked promptly.
 - Latest stuck m48 channel remains Open/expired. Recovery quote around 1.35 FLOP exceeds its current allowed recovery cap (0.17 FLOP; 0.34 FLOP after expiry-age threshold). No timeout/refund transaction submitted; `recover-channel.mjs` unchanged, SHA-256 `d841c031aabcd3ee55c24916759afad4dbd6768ec0e95d4635cde89badd8a98d`.
 
 ### Validation and publication

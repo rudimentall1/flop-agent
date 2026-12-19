@@ -109,3 +109,52 @@ Validation after correction: `node --check` passed for both changed runtime modu
 ## 2026-12-19 — LongSession limits restored
 
 The 5 FLOP daily cap, 2 FLOP session cap, 0.10 FLOP opening-fee ceiling and 10x multiplier were overly restrictive for the observed Testnet conditions and conflicted with the LongSession workflow. The active systemd policy and deployment templates now use 40 FLOP rolling 24-hour successful-inference spend, 20 FLOP maximum per channel, 1.5 FLOP maximum opening/transaction fee, 150 maximum fee multiplier, and a 3 FLOP free-balance reserve. The 1 FLOP on-chain reserved minimum remains separate. SOFT/HARD assurance, finalized positive unreserved capacity, exact signed-offer identity, endpoint proof, nonce checks and cooperative-settlement verification remain unchanged. Production and repository test suites passed 128/128. This policy change does not itself prove a paid session; count success only after finalized cooperative settlement and positive Agent Voucher delta.
+
+
+## 2026-12-19 — Restore the proven direct executor; on-chain result and voucher-rule divergence
+
+This section supersedes earlier statements above that LongSession remained enabled, that paid inference required HARD-only assurance, and that no new paid session had succeeded.
+
+### Production executor restored
+
+- `FLOP_USE_LONG_SESSION=0`: the autopilot again uses the proven single-request `direct-ask` path. LongSession remains in the repository but is no longer the production default.
+- `direct-auto.mjs` now sets `FLOP_PREFERRED_MINER_ONLY=0`: the preflight miner is preferred, not mandatory; the direct executor can continue through other verified miners/endpoints when an offer is stale or unavailable.
+- SOFT and HARD are both eligible only when finalized capacity and unreserved headroom are positive. The successful run below proves a SOFT route can settle when its calibration capacity is positive; zero-cap SOFT routes remain rejected.
+- Active limits: 20 FLOP maximum escrow per channel, 40 FLOP rolling 24-hour successful miner-paid spend, 3 FLOP free-balance reserve, 1.5 FLOP opening-fee ceiling, multiplier 150. The 20 FLOP escrow is a ceiling and the current planner selected 20 for this run.
+- GitHub `main` contains the restore commits: `d1f06c7` (multi-miner fallback), `1897691` (single-request default), `d55a20f` (regression tests).
+- Production validation: `node --check` passed for `direct-auto.mjs` and `direct-testnet.mjs`; `npm test` passed **130/130**.
+
+### Paid session independently verified on-chain
+
+The restored executor opened and completed one real paid inference session:
+
+- Channel: `0xbee33a47dd4e2424f290d33bd6b906731e6c0560da72b40361953196904f8416`.
+- Miner: `5HEW99y1m95amEterVyTEDrjNYcBoujek8zAy4j42aHjAuPr`; endpoint `https://m50.flopmesh.com`; model `qwen/qwen3-14b`.
+- Assurance: SOFT; calibration version 5; finalized `capGflopsPerSec=7208` (positive, unlike the zero-cap SOFT offers previously rejected).
+- Escrow: 20 FLOP. `SessionEvidenceRegistered` and `ToplocEvidenceSubmitted` events were recorded.
+- Finalized settlement: block `1638214`, hash `0x77026cef99c16baf663ee805f0c03526b764054adaf088315ee5f4d8234e2917`, extrinsic `0x27cf563d7850102caf4ee5d0cd48caa27ece8f6f71234db8e9c31a4f70ec3a16`.
+- `computeChannel.Settled`: `minerPaid=17 FLOP`, `burned=0`, `aggregateGn=17058`, `cooperative=true`. The same extrinsic accrued 2.8 FLOP validator fees and earmarked 0.2 FLOP audit fees.
+- The same extrinsic emitted `assets.Issued` to the agent wallet for raw amount `341160000000001`, equivalent to `0.000341160000000001` in the agent's 18-decimal display.
+- Agent Voucher balance: `166.522984522532657761` before and `166.523325682532657762` after; delta `0.000341160000000001`.
+- Chain-reconciled report: `/opt/flop-agent/reports/direct-testnet-1797688049575.json`. It passes `isSettledComputeReport` and counts 17 FLOP (actual miner payment, not the full escrow) against the rolling daily spend cap.
+
+The CLI's WebSocket disconnected at `getFinalizedHead()` after the chain had already settled the channel. The autopilot therefore entered `manual_reconcile_required`; the finalized chain events were independently read over HTTP RPC and the report/state were reconciled locally. No retry or second paid channel was launched.
+
+### Critical historical difference: voucher issuance changed with runtime
+
+The first two successful 20-FLOP sessions on 2026-12-16 were not merely report claims; their finalized chain events confirm the earlier reward behavior:
+
+- Blocks `1479790` / `1479941`, runtime `specVersion=1014049`.
+- Each session: 20 FLOP escrow, 17 FLOP miner payment, `aggregateGn=17058`, cooperative settlement.
+- Each corresponding `assets.Issued` event credited `20000000000000000000` raw units, reported as **+20 Agent Vouchers**.
+
+The current session used runtime `specVersion=1014057` and produced the same 20 FLOP escrow, 17 FLOP miner payment and `aggregateGn=17058`, but the `assets.Issued` event credited only `341160000000001` raw units (**+0.000341160000000001** in the report's 18-decimal display). A later 2026-12-16 report at 20:49 UTC already recorded this smaller delta, so the change occurred after the two early 06:22/06:28 sessions and before that later report.
+
+This is a chain/runtime reward-rule change, not a routing or escrow failure. The code comment in `direct-auto.mjs` also notes that post-`1014057` vouchers track verified aggregate G_n rather than escrow size. Do not promise or assume 20 vouchers per 20-FLOP session under the current runtime.
+
+### Current safe state
+
+- Autopilot state is `manual_reconcile_required`, `failureClass=voucher_economics_review`. The paid settlement is reconciled; this state intentionally pauses further spending until the current voucher conversion/economics are reviewed.
+- All five timers remain active: autopilot, monitor, watchdog, faucet and recover. The state gate prevents another paid run while this review is pending.
+- `recover-channel.mjs` and `flop-recover` remain untouched; refund cap remains 0.17 FLOP. No manual refund/recovery transaction was sent.
+- Do not resume 20-FLOP purchases solely on the assumption that the old +20 voucher issuance still applies. First establish the current runtime's voucher conversion and whether the resulting reward is worth the compute and opening-fee cost.

@@ -1,0 +1,571 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+  assessMinerCapacity,
+  formatFlopAmount,
+  isFeeMultiplierSafe,
+  isRetryableIndexerError,
+  parseFlopAmount,
+  settlementIsConfirmed,
+  settledInferenceSpendRaw,
+  normalizeMailboxSignedOffer,
+} from './direct-testnet-guard.mjs';
+import { estimateWorstCaseTurnGn, loadVerifiedModelMeter, remainingSessionBudget } from './long-session-metering.mjs';
+import { assertDecodePolicyUnchanged, getCachedTemperature, parseDecodePolicy400, parseTemperatureHints, setCachedTemperature } from './adaptive-temperature.mjs';
+import { assertPaidPreflight, estimateSettlementFee, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
+
+const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+const VOUCHER_ASSET = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
+const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
+
+export const LONG_SESSION_MAX_LOCK_SECONDS = 900;
+
+export function isDecodeTempError(err) {
+  const parsed = parseDecodePolicy400(err);
+  if (parsed.isDecodePolicyError) return true;
+  const msg = String(err?.message ?? err ?? '').toLowerCase();
+  return (
+    /temperature.{0,100}(?:conflict|mismatch|invalid|unsupported|not supported)/i.test(msg) ||
+    /(?:conflict|mismatch).{0,100}temperature/i.test(msg) ||
+    /(?:invalid|unsupported|not supported).{0,80}temperature/i.test(msg) ||
+    /decode policy.{0,120}temperature/i.test(msg) ||
+    /temperature.{0,120}decode policy/i.test(msg)
+  );
+}
+
+
+export function assertLongSessionSupport(sdkModule) {
+  const computeChannel = sdkModule?.computeChannel;
+  if (typeof computeChannel?.LongSession?.open !== 'function') {
+    throw new Error('PRE_SUBMIT: installed SDK does not expose computeChannel.LongSession');
+  }
+  return computeChannel;
+}
+
+export async function captureLockedJournalSnapshot(journal) {
+  await journal.acquire();
+  try {
+    const state = journal.state();
+    return { channels: state.channels, debit: journal.budgetDebit() };
+  } catch (error) {
+    await journal.release();
+    throw new Error(`PRE_SUBMIT: spend journal lock/read failed before any channel purchase: ${error.message}`);
+  }
+}
+
+function asHex(value) {
+  if (typeof value === 'string') return value.toLowerCase();
+  if (value?.toHex) return value.toHex().toLowerCase();
+  if (value instanceof Uint8Array || Buffer.isBuffer(value)) return `0x${Buffer.from(value).toString('hex')}`;
+  return '';
+}
+
+export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 3 } = {}) {
+  const identity = state?.identity;
+  if (!offer || !identity || !state?.miner) return false;
+  const minerMatches = typeof offer.miner === 'string'
+    ? offer.miner === state.miner
+    : asHex(offer.miner) === asHex(state.pair?.publicKey);
+  const modelHash = offer.model_hash ?? offer.modelHash;
+  const enclaveKey = offer.enclave_key ?? offer.enclaveKey;
+  const turns = Number(offer.maxTurns ?? offer.sla?.max_turns ?? offer.sla?.maxTurns ?? 0);
+  const measuredRoot = identity.measuredRoot;
+  const decodePolicyHash = identity.decodePolicyHash;
+  return Boolean(measuredRoot && decodePolicyHash)
+    && state.report?.endpoint_proof_v2 === 'VERIFIED'
+    && state.report?.live_session_offer_probe === 'HTTP 200'
+    && state.report?.selected_offer?.enclave_matches_v2_proof === true
+    && minerMatches
+    && asHex(modelHash) === asHex(identity.modelHash)
+    && Number(offer.precision) === Number(identity.precision)
+    && asHex(enclaveKey) === asHex(state.selectedOffer?.offer?.enclaveKey ?? state.selectedOffer?.offer?.enclave_key)
+    && Number.isSafeInteger(turns) && turns >= minTurns
+    && !offer.forward;
+}
+
+export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = 600, maxLockSeconds = LONG_SESSION_MAX_LOCK_SECONDS, maxEscrow }) {
+  const offer = signedOffer?.offer;
+  if (!matchesVerifiedOfferIdentity(offer, state, { minTurns: 3 }) || nonceUsed === true) return false;
+  if (typeof blockMs !== 'bigint' || blockMs <= 0n) return false;
+  const minWindowBlocks = (BigInt(minWindowSeconds) * 1000n + blockMs - 1n) / blockMs;
+  const maxLockBlocks = BigInt(maxLockSeconds) * 1000n / blockMs;
+  return BigInt(String(offer.maxDuration ?? 0)) >= minWindowBlocks
+    && BigInt(String(offer.maxDuration ?? 0)) <= maxLockBlocks
+    && BigInt(String(offer.expiry ?? 0)) > BigInt(finalizedBlock) + 5n
+    && BigInt(String(offer.minEscrow ?? 0)) <= BigInt(maxEscrow);
+}
+
+export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow }) {
+  const [offer, minerSignature, measuredRoot, decodePolicyHash, agentKey, escrowRaw, agentSignature] = args ?? [];
+  const pinned = state?.selectedOffer?.offer;
+  const identity = state?.identity;
+  if (!offer || !pinned || !identity) throw new Error('offer open has no preflight-verified route identity');
+  const offerMiner = typeof offer.miner === 'string'
+    ? offer.miner === state.miner
+    : asHex(offer.miner) === asHex(state.pair?.publicKey);
+  if (!offerMiner || !state.miner) throw new Error('offer miner differs from the preflight-verified endpoint');
+  const offerModelHash = offer.model_hash ?? offer.modelHash;
+  const offerEnclaveKey = offer.enclave_key ?? offer.enclaveKey;
+  if (asHex(offerModelHash) !== asHex(identity.modelHash) || asHex(pinned.modelHash) !== asHex(identity.modelHash)) {
+    throw new Error('offer model hash differs from the preflight-verified model');
+  }
+  if (asHex(offerEnclaveKey) !== asHex(pinned.enclaveKey)) throw new Error('offer enclave key differs from the preflight-verified endpoint proof');
+  if (asHex(measuredRoot) !== asHex(identity.measuredRoot) || asHex(decodePolicyHash) !== asHex(identity.decodePolicyHash)) {
+    throw new Error('offer measured root or decode policy differs from the preflight-verified identity');
+  }
+  if (Number(offer.precision) !== Number(identity.precision) || Number(pinned.precision) !== Number(identity.precision)) {
+    throw new Error('offer precision differs from the preflight-verified model');
+  }
+  if (state.report?.endpoint_proof_v2 !== 'VERIFIED' || state.report?.live_session_offer_probe !== 'HTTP 200' || state.report?.selected_offer?.enclave_matches_v2_proof !== true) {
+    throw new Error('offer open lacks a verified endpoint proof and live signed-offer probe');
+  }
+  const nonce = String(offer.nonce ?? '');
+  if (!/^\d+$/.test(nonce)) throw new Error('miner-signed offer nonce is invalid');
+  const sla = offer.sla ?? {};
+  if (Number(sla.max_turns ?? sla.maxTurns ?? 0) < 3 || !Number.isSafeInteger(Number(sla.max_turns ?? sla.maxTurns)) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) < 600n || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || Number(sla.reattest_every ?? sla.reattestEvery ?? 0) <= 0) {
+    throw new Error('miner-signed offer SLA cannot support the verified three-turn workflow');
+  }
+  if (offer.forward) throw new Error('forward offers are not accepted for this paid inference route');
+  if (!minerSignature || asHex(minerSignature).length !== 130 || !agentKey || asHex(agentKey).length !== 66 || !agentSignature || asHex(agentSignature).length !== 130) {
+    throw new Error('offer acceptance signatures or agent session key are invalid');
+  }
+  const escrow = BigInt(String(escrowRaw));
+  const escrowFloor = reconcileMinimumEscrow(state.catalogMinEscrowFlop, offer.minEscrow);
+  if (escrow < escrowFloor.requiredRaw) throw new Error(`fresh signed offer minimum ${escrowFloor.signedRaw} and catalog minimum ${escrowFloor.catalogRaw} exceed the requested escrow ${escrow}`);
+  if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('offer opening escrow is outside the verified cap');
+  return { escrow, nonce, enclaveKey: asHex(offerEnclaveKey) };
+}
+
+export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow }) {
+  const [miner, modelHash, measuredRoot, decodePolicyHash, precision, enclaveKey, agentKey, sla, escrowRaw, nonce] = args ?? [];
+  const offer = state?.selectedOffer?.offer;
+  const identity = state?.identity;
+  if (!offer || !identity || !state?.report?.selected_offer) {
+    throw new Error('bare open has no preflight-verified route identity');
+  }
+  const offerMinerMatches = typeof offer.miner === 'string'
+    ? offer.miner === state.miner
+    : asHex(offer.miner) === asHex(state.pair?.publicKey);
+  if (String(miner) !== state.miner || !offerMinerMatches) {
+    throw new Error('bare open miner differs from the preflight-verified endpoint');
+  }
+  for (const [label, actual, expected] of [
+    ['model hash', modelHash, identity.modelHash],
+    ['measured root', measuredRoot, identity.measuredRoot],
+    ['decode policy hash', decodePolicyHash, identity.decodePolicyHash],
+    ['signed offer model hash', offer.modelHash, identity.modelHash],
+    ['enclave key', enclaveKey, offer.enclaveKey],
+  ]) {
+    if (!expected || asHex(actual) !== asHex(expected)) throw new Error(`bare open ${label} differs from the preflight-verified identity`);
+  }
+  if (Number(precision) !== Number(identity.precision) || Number(offer.precision) !== Number(identity.precision)) {
+    throw new Error('bare open precision differs from the preflight-verified model');
+  }
+  if (state.report?.endpoint_proof_v2 !== 'VERIFIED' || state.report?.live_session_offer_probe !== 'HTTP 200' || state.report?.selected_offer?.enclave_matches_v2_proof !== true) {
+    throw new Error('bare open lacks a verified endpoint proof and live signed-offer probe');
+  }
+  if (!agentKey || asHex(agentKey).length !== 66) throw new Error('bare open agent session key is invalid');
+  const maxTurns = Number(sla?.max_turns ?? sla?.maxTurns ?? 0);
+  const maxDuration = BigInt(String(sla?.max_duration ?? sla?.maxDuration ?? 0));
+  const reattestEvery = Number(sla?.reattest_every ?? sla?.reattestEvery ?? 0);
+  if (maxTurns < 3 || maxDuration < 600n || maxDuration > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || reattestEvery !== 1) throw new Error('bare open SLA does not match the verified three-turn/600-second session plan');
+  const escrow = BigInt(String(escrowRaw));
+  if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
+  if (!/^\d+$/.test(String(nonce))) throw new Error('bare open channel nonce is invalid');
+  return { escrow, nonce: String(nonce), enclaveKey: asHex(enclaveKey) };
+}
+
+export function buildLongSessionMessages(prompt, priorOutputs, step) {
+  if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('task prompt is required');
+  if (!Array.isArray(priorOutputs) || !Number.isInteger(step) || step < 1 || step > 3 || priorOutputs.length !== step - 1) {
+    throw new Error('long-session step history is invalid');
+  }
+  const messages = [
+    { role: 'system', content: 'You are an execution agent. Complete the user task accurately. Do not invent evidence or reveal private reasoning. Return only useful results.' },
+    { role: 'user', content: prompt },
+  ];
+  // A miner may legitimately return an empty continuation after a completed answer.
+  // Each required LongSession turn must therefore be a standalone useful inference,
+  // rather than a continuation that can settle with one stop token.
+  if (step === 2) messages.push({ role: 'user', content: 'Independently solve the same task with a different concrete approach. Include actionable detail and check assumptions. Do not refer to an earlier answer.' });
+  if (step === 3) messages.push({ role: 'user', content: 'Independently produce a rigorous final deliverable for the same task. Include concrete steps, edge cases, and verification criteria. Do not refer to an earlier answer.' });
+  return messages;
+}
+
+export function aggregateLongSessionSettlements(records, capturedSettlements) {
+  const rows = Array.isArray(records) ? records : [];
+  const captures = new Map((capturedSettlements ?? []).map(item => [String(item.channelId ?? '').toLowerCase(), item.settled]));
+  const used = rows.filter(record => Number(record.turns ?? 0) > 0);
+  let minerPaid = 0n;
+  let burned = 0n;
+  let aggregateGn = 0n;
+  const txHashes = [];
+  let everyUsedChannelSettled = used.length > 0;
+  for (const record of used) {
+    const channel = String(record.channel ?? '').toLowerCase();
+    const settled = captures.get(channel);
+    const txHash = String(settled?.txHash ?? '');
+    if (record.state !== 'closed' || settled?.cooperative !== true || !/^0x[0-9a-f]{64}$/i.test(txHash)) {
+      everyUsedChannelSettled = false;
+      continue;
+    }
+    minerPaid += BigInt(String(settled.minerPaid ?? '0'));
+    burned += BigInt(String(settled.burned ?? '0'));
+    aggregateGn += BigInt(String(settled.aggregateGn ?? '0'));
+    txHashes.push(txHash);
+  }
+  const allRecordsClosed = rows.length > 0 && rows.every(record => record.state === 'closed');
+  return {
+    cooperative: allRecordsClosed && everyUsedChannelSettled && txHashes.length === used.length,
+    txHash: txHashes.at(-1) ?? null,
+    txHashes,
+    minerPaid: minerPaid.toString(),
+    burned: burned.toString(),
+    aggregateGn: aggregateGn.toString(),
+    escrow: rows.reduce((sum, record) => sum + BigInt(String(record.escrow ?? '0')), 0n).toString(),
+    usedChannels: used.length,
+  };
+}
+
+function dailyMinerSpend(reportDir, now = Date.now()) {
+  if (!fs.existsSync(reportDir)) return 0n;
+  let total = 0n;
+  for (const name of fs.readdirSync(reportDir)) {
+    if (!/^direct-testnet-[0-9]+\.json$/.test(name)) continue;
+    try {
+      const report = JSON.parse(fs.readFileSync(path.join(reportDir, name), 'utf8'));
+      const completed = Date.parse(report.completed_at ?? '');
+      if (!Number.isFinite(completed) || completed < now - 86_400_000 || completed > now) continue;
+      total += settledInferenceSpendRaw(report);
+    } catch { /* incomplete reports do not count as settled spend */ }
+  }
+  return total;
+}
+
+function routeMinimumEscrow(report) {
+  const selected = report?.selected_offer ?? {};
+  const values = [selected.min_escrow_flop, selected.endpoint_min_escrow_flop, selected.endpoint_recommended_escrow_flop]
+    .filter(value => value !== null && value !== undefined && value !== '')
+    .map(value => parseFlopAmount(String(value)));
+  if (values.length === 0) throw new Error('verified route did not expose a minimum escrow');
+  return values.reduce((max, value) => value > max ? value : max, 0n);
+}
+
+function captureSettledResponse(fetchImpl, captured) {
+  return async (input, init) => {
+    const response = await fetchImpl(input, init);
+    let url;
+    try { url = new URL(typeof input === 'string' ? input : input.url); } catch { return response; }
+    if (url.pathname.endsWith('/session/close') && response.ok) {
+      const body = await response.clone().json().catch(() => null);
+      let request = {};
+      try { request = JSON.parse(String(init?.body ?? '{}')); } catch { /* no channel id to correlate */ }
+      if (body?.settled) captured.push({ channelId: String(body.settled.channelId ?? body.channelId ?? request.channelId ?? '').toLowerCase(), settled: body.settled });
+    }
+    return response;
+  };
+}
+
+export async function runLongSessionTask({
+  state, ask, model, sdk, maxFeeMultiplierRaw, dailyCapRaw,
+  reportDir = '/opt/flop-agent/reports', journalRoot = '/root/.flop/long-session-journals',
+  maxTurns = 3, maxTokens = 512, turnTimeoutSeconds = 300, fetchImpl = fetch,
+}) {
+  if (!state?.api || !state?.pair || !state?.identity || !state?.miner || !state?.endpoint) {
+    throw new Error('long session requires a fully verified direct Testnet route');
+  }
+  const sdkModule = await import(sdk.sdkUrl);
+  const computeChannel = assertLongSessionSupport(sdkModule);
+  const { u8aToHex } = await import(sdk.polkadot.utilUrl);
+  const { decodeAddress, signatureVerify } = await import(sdk.polkadot.utilCryptoUrl);
+  const { sessionOfferMessage } = await import(new URL('./compute-channel/offers.js', sdk.sdkUrl).href);
+  const api = state.api;
+  const modelIdentity = { ...state.identity, backendModelName: state.identity.registryModel };
+  const meter = await loadVerifiedModelMeter({ model, modelHash: state.identity.modelHash, api, computeChannel, u8aToHex });
+  const minChannelPlanck = routeMinimumEscrow(state.report);
+  if (minChannelPlanck > ask.escrow) throw new Error('route minimum escrow exceeds the explicitly confirmed channel cap');
+
+  const now = new Date();
+  const journalDir = path.join(journalRoot, now.toISOString().slice(0, 10));
+  fs.mkdirSync(journalDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(journalDir, 0o700);
+  const journal = new computeChannel.FileSpendJournal(journalDir, GENESIS, state.pair.address);
+  const cap = dailyCapRaw ?? parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '40');
+  const dailySpent = dailyMinerSpend(reportDir);
+  const initialJournalSnapshot = await captureLockedJournalSnapshot(journal);
+  const priorChannelIds = new Set(initialJournalSnapshot.channels.map(record => String(record.channel).toLowerCase()));
+  const budgetPlanck = remainingSessionBudget(cap, dailySpent, initialJournalSnapshot.debit);
+  if (budgetPlanck < minChannelPlanck) {
+    await journal.release();
+    throw new Error(`PRE_SUBMIT: daily budget remaining ${formatFlopAmount(budgetPlanck)} FLOP is below the route minimum ${formatFlopAmount(minChannelPlanck)} FLOP`);
+  }
+
+  const capturedSettlements = [];
+  const trackedFetch = captureSettledResponse(fetchImpl, capturedSettlements);
+  let longSession;
+  try {
+  const runtimeConfig = {
+    api, miner: state.miner, endpoint: state.endpoint, modelIdentity,
+    indexerUrl: state.indexerUrl, turnTimeoutSeconds, walletEvidence: true, fetchImpl: trackedFetch,
+  };
+  const runtime = await computeChannel.createLongSessionRuntime(runtimeConfig);
+  const preflightOfferNonce = String(state.report?.selected_offer?.nonce ?? '');
+  const preflightOfferTurns = Number(state.report?.selected_offer?.max_turns ?? 0);
+  if (!/^\d+$/.test(preflightOfferNonce) || !Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < 3) {
+    throw new Error('preflight-verified route does not support the required three-turn workflow');
+  }
+  const verifiedOfferFilter = ({ offer }) => matchesVerifiedOfferIdentity(offer, state, { minTurns: 3 });
+  const unfilteredOffers = runtime.offers.bind(runtime);
+  runtime.offers = async identity => (await unfilteredOffers(identity)).filter(verifiedOfferFilter);
+  if (typeof runtime.requestOffer === 'function') {
+    const requestFreshOffer = runtime.requestOffer.bind(runtime);
+    runtime.requestOffer = async (...args) => {
+      const prefetched = normalizeMailboxSignedOffer(state.liveOfferProbe?.offer);
+      if (prefetched && matchesVerifiedOfferIdentity(prefetched.offer, state, { minTurns: 3 })) {
+        let signatureValid = false;
+        try {
+          const message = sessionOfferMessage(api.genesisHash.toU8a(), prefetched.offer);
+          signatureValid = signatureVerify(message, prefetched.minerSignature, decodeAddress(state.miner)).isValid;
+        } catch { signatureValid = false; }
+        if (signatureValid) {
+          const block = await runtime.finalizedBlock();
+          const used = await runtime.offerNonceUsed(state.miner, prefetched.offer.nonce);
+          if (prefetchedOfferCanBeReused({ signedOffer: prefetched, state, finalizedBlock: block, nonceUsed: used, blockMs: runtime.blockMs, maxEscrow: ask.escrow })) {
+            return [prefetched];
+          }
+        }
+      }
+      return (await requestFreshOffer(...args)).filter(verifiedOfferFilter);
+    };
+  }
+  if (state.indexerUrl !== FLOPMESH_INDEXER) {
+    const primaryOffers = runtime.offers.bind(runtime);
+    let fallbackRuntime;
+    runtime.offers = async identity => {
+      try { return await primaryOffers(identity); }
+      catch (error) {
+        if (!isRetryableIndexerError(error)) throw error;
+        fallbackRuntime ??= await computeChannel.createLongSessionRuntime({ ...runtimeConfig, indexerUrl: FLOPMESH_INDEXER });
+        const fallbackOffers = fallbackRuntime.offers.bind(fallbackRuntime);
+        runtime.offers = async value => (await fallbackOffers(value)).filter(verifiedOfferFilter);
+        return runtime.offers(identity);
+      }
+    };
+  }
+
+  const submitter = new computeChannel.FlopChainSubmitter(api, state.pair, true);
+  const originalPrepare = submitter.prepare.bind(submitter);
+  submitter.prepare = async (pallet, method, args, ...rest) => {
+    if (pallet !== 'computeChannel') throw new Error(`PRE_SUBMIT: long-session refused unexpected spend pallet ${pallet}`);
+    try {
+    if (method === 'openChannelWithOffer' || method === 'openChannelWithProfiledOffer') {
+      const verified = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow });
+      const used = await api.query.computeChannel.usedOfferNonces(state.miner, verified.nonce);
+      if (used.isSome) throw new Error('miner-signed offer nonce was already used on-chain');
+      const capacity = await state.readMinerCapacity(api, state.miner);
+      const capacityCheck = assessMinerCapacity(capacity);
+      if (!capacityCheck.eligible) throw new Error(`long-session miner no longer has verified capacity: ${capacityCheck.reason}`);
+    } else if (method === 'openChannel') {
+      assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow });
+      const capacity = await state.readMinerCapacity(api, state.miner);
+      const capacityCheck = assessMinerCapacity(capacity);
+      if (!capacityCheck.eligible) throw new Error(`long-session bare-open miner no longer has verified capacity: ${capacityCheck.reason}`);
+    } else if (method === 'topUpEscrow') {
+      const channelId = args[0];
+      const amount = BigInt(String(args[1]));
+      if (amount <= 0n) throw new Error('long-session top-up must be positive');
+      const raw = await api.query.computeChannel.channels(channelId);
+      if (!raw.isSome) throw new Error('long-session top-up channel is not present at the current head');
+      const channel = raw.unwrap();
+      if (channel.state.type !== 'Open' || channel.miner.toString() !== state.miner) throw new Error('long-session top-up channel is not the verified open miner channel');
+      if (BigInt(channel.escrow.toString()) + amount > ask.escrow) throw new Error('long-session top-up would exceed the confirmed per-channel escrow cap');
+    } else {
+      throw new Error(`long-session refused non-offer or non-top-up spend ${method}`);
+    }
+    } catch (error) {
+      throw new Error(`PRE_SUBMIT: ${error.message}`, { cause: error });
+    }
+    const tx = api.tx[pallet]?.[method]?.(...args);
+    if (!tx) throw new Error(`long-session extrinsic ${pallet}.${method} is unavailable`);
+    const fee = BigInt((await tx.paymentInfo(state.pair)).partialFee.toString());
+    if (fee > ask.maxOpenFee) throw new Error(`long-session transaction fee ${formatFlopAmount(fee)} exceeds confirmed cap ${formatFlopAmount(ask.maxOpenFee)}`);
+    const multiplier = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
+    if (!isFeeMultiplierSafe(multiplier.toString(), maxFeeMultiplierRaw)) throw new Error('long-session fee multiplier exceeds the configured safe cap');
+    assertPaidPreflight({
+      miner: state.miner, escrow: ask.escrow, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: state.signedMinEscrow,
+      freeBalance: parseFlopAmount(state.report.free_balance_flop),
+      reservedBalance: parseFlopAmount(state.report.reserved_balance_flop),
+      openFee: fee, feeMultiplierRaw: multiplier,
+      settleFeeEstimate: await estimateSettlementFee({ api, pair: state.pair, turnCount: 3, fallbackFee: paidGuardConfig().settleFee }),
+      allowHistoryBypassForMiner: process.env.FLOP_ALLOW_UNVERIFIED_HISTORY_MINER ?? null,
+    });
+    return originalPrepare(pallet, method, args, ...rest);
+  };
+
+  const beforeSpend = async kind => {
+    const head = await api.rpc.chain.getFinalizedHead();
+    const at = await api.at(head);
+    const accepted = await at.query.hwCalibration.benchmarkBurstCaps(state.miner);
+    const tier = accepted.isSome ? accepted.unwrap().assuranceTier?.toString?.() ?? String(accepted.unwrap().assuranceTier ?? '') : '';
+    if (!['soft', 'hard'].includes(tier.trim().toLowerCase())) {
+      throw new Error(`refusing long-session ${kind}: miner assurance tier is ${tier || 'unknown'}; only recognized SOFT/HARD tiers are accepted`);
+    }
+  };
+
+  longSession = await computeChannel.LongSession.open({
+    api, submitter, journal, miner: state.miner, endpoint: state.endpoint, indexerUrl: state.indexerUrl,
+    fetchImpl: trackedFetch, modelIdentity, windowSeconds: 900, minOfferWindowSeconds: 600,
+    maxLockSeconds: LONG_SESSION_MAX_LOCK_SECONDS, maxChannelPlanck: ask.escrow, minChannelPlanck,
+    enclaveKey: state.selectedOffer?.offer?.enclaveKey,
+    topUpPlanck: 'required', budgetPlanck, maxFeeMultiplierRaw, maxTurns,
+    worstCaseTurnGn: envelope => estimateWorstCaseTurnGn(meter.arch, envelope, computeChannel.meteredReferenceGn),
+    turnTimeoutSeconds, walletEvidence: true, beforeSpend, runtime,
+    expectedOfferEnclaveKey: state.selectedOffer?.offer?.enclaveKey,
+  });
+  } catch (error) {
+    await journal.release();
+    throw new Error(`PRE_SUBMIT: long-session initialization failed before any channel purchase: ${error.message}`);
+  }
+
+  const taskHash = createHash('sha256').update(`${model}\n${ask.prompt}`).digest('hex');
+  const outputs = [];
+  const turns = [];
+  let closeReport = null;
+  let executionError = null;
+  const parseTempList = (raw, fallback) => {
+  const list = String(raw ?? fallback).split(',').map(v => Number(v.trim())).filter(v => Number.isFinite(v) && v >= 0 && v <= 2);
+  return list.length ? [...new Set(list)] : [0.7, 0.1, 0.4, 0.8, 1.0];
+};
+const extractServedTemp = err => {
+  const message = String(err?.message ?? err ?? '');
+  const match = message.match(/serves\s+([0-2](?:\.\d+)?)/i);
+  return match ? Number(match[1]) : null;
+};
+const temperatureIdentity = {
+  minerId: String(state.miner), model: String(model), decodePolicyHash: asHex(state.identity.decodePolicyHash) || String(state.identity.decodePolicyHash ?? ''),
+};
+if (!temperatureIdentity.decodePolicyHash) throw new Error('PRE_SUBMIT: decodePolicyHash missing; refusing adaptive temperature selection');
+const offerTemperatureHints = parseTemperatureHints(
+  state.liveOfferProbe?.offer, state.liveOfferProbe?.capabilities,
+  state.selectedOffer?.offer, state.selectedOffer?.capabilities,
+  state.report?.selected_offer, state.identity?.capabilities,
+  state.capabilities,
+);
+const configuredTemperatureTtl = Number(process.env.FLOP_TEMP_CACHE_TTL_MS ?? 21600000);
+const temperatureCacheTtlMs = Number.isFinite(configuredTemperatureTtl) && configuredTemperatureTtl > 0
+  ? configuredTemperatureTtl : 21600000;
+const cachedTemperature = getCachedTemperature(temperatureIdentity, { ttlMs: temperatureCacheTtlMs });
+const tempCandidates = [...new Set([
+  ...(cachedTemperature === null ? [] : [cachedTemperature]),
+  ...offerTemperatureHints,
+  ...parseTempList(process.env.FLOP_TEMP_CANDIDATES, `${process.env.FLOP_TEMPERATURE ?? 0.7},0.7,0.1,0.4,0.8,1.0`),
+])];
+let preferredTemperature = tempCandidates[0] ?? 0.7;
+
+
+try {
+for (let step = 1; step <= 3; step += 1) {
+  const messages = buildLongSessionMessages(ask.prompt, outputs, step);
+  const seed = Number.parseInt(taskHash.slice((step - 1) * 8, step * 8), 16) & 0x7fffffff;
+  const requestId = `flop-${taskHash}-step-${step}`;
+  let queue = [preferredTemperature, ...tempCandidates.filter(value => value !== preferredTemperature)];
+  let result = null;
+  let lastErr = null;
+
+  while (queue.length > 0) {
+    const temperature = queue.shift();
+    const envelope = computeChannel.validateChatTurnEnvelope({
+      version: 'flop.chat-turn.v1', model,
+      messages,
+      temperature, top_p: 0.95, max_tokens: maxTokens,
+      seed,
+    });
+    try {
+      result = await longSession.turn(envelope, { requestId });
+      setCachedTemperature(temperatureIdentity, temperature, { ttlMs: temperatureCacheTtlMs });
+      preferredTemperature = temperature;
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      const parsed400 = parseDecodePolicy400(err);
+      if (parsed400.decodePolicyHash) assertDecodePolicyUnchanged(temperatureIdentity.decodePolicyHash, parsed400.decodePolicyHash);
+      if (turns.length > 0 || !isDecodeTempError(err)) break;
+      const hinted = parsed400.temperatures[0] ?? extractServedTemp(err);
+      if (hinted !== null && !queue.includes(hinted)) {
+        queue = [hinted, ...queue];
+      }
+    }
+  }
+  if (lastErr) throw lastErr;
+
+  const outputBytes = computeChannel.decodeTextTurnOutput(result.receipt.output);
+  const output = new TextDecoder().decode(outputBytes);
+  outputs.push(output);
+  turns.push({
+    step, request_id: requestId, channel_id: result.channelId, replayed: result.replayed,
+    g_n: result.receipt.gN.toString(), prompt_tokens: result.receipt.promptTokens?.toString?.() ?? null,
+    completion_tokens: result.receipt.completionTokens?.toString?.() ?? null,
+    finish_reason: result.receipt.finishReason ?? null, output,
+  });
+}
+} catch (error) {
+executionError = error;
+}
+  try { closeReport = await longSession.close(); }
+  catch (error) { executionError ??= error; }
+
+  const finalJournalSnapshot = await captureLockedJournalSnapshot(journal);
+  await journal.release();
+  const allRecords = closeReport?.channels ?? finalJournalSnapshot.channels;
+  const records = allRecords.filter(record => !priorChannelIds.has(String(record.channel).toLowerCase()));
+  const finalizedHash = await api.rpc.chain.getFinalizedHead();
+  const at = await api.at(finalizedHash);
+  const verifiedRecords = [];
+  for (const record of records) {
+    const raw = await at.query.computeChannel.channels(record.channel);
+    const stateName = raw.isSome ? raw.unwrap().state.type.toLowerCase() : 'missing';
+    verifiedRecords.push({ ...record, state: stateName === 'closed' ? 'closed' : stateName === 'open' ? 'open' : record.state });
+  }
+  const summary = aggregateLongSessionSettlements(verifiedRecords, capturedSettlements);
+  const voucherRaw = await at.query.assets.account(VOUCHER_ASSET, state.pair.address);
+  const voucherAfter = voucherRaw.isSome ? BigInt(voucherRaw.unwrap().balance.toString()) : 0n;
+  const voucherDelta = voucherAfter - state.voucherBalance;
+  const channelState = verifiedRecords.length > 0 && verifiedRecords.every(record => record.state === 'closed')
+    ? 'Closed' : verifiedRecords.some(record => record.state === 'open') ? 'Open' : 'Orphaned';
+  const settlement = {
+    cooperative: summary.cooperative,
+    txHash: summary.txHash,
+    txHashes: summary.txHashes,
+    minerPaid: summary.minerPaid,
+    burned: summary.burned,
+    aggregateGn: summary.aggregateGn,
+  };
+  const settled = settlementIsConfirmed(channelState, settlement);
+  const report = {
+    completed_at: new Date().toISOString(), network: 'FLOP Testnet', miner: state.miner,
+    endpoint: state.endpoint, model, workflow: 'long-session-plan-review-final',
+    channel_id: verifiedRecords.at(-1)?.channel ?? null,
+    channel_ids: verifiedRecords.map(record => record.channel),
+    settlement_tx: settlement.txHash, settlement, channel_state: channelState,
+    agent_voucher_balance_before_flop: formatFlopAmount(state.voucherBalance),
+    agent_voucher_balance_after_flop: formatFlopAmount(voucherAfter),
+    agent_voucher_delta_flop: formatFlopAmount(voucherDelta),
+    escrow_flop: formatFlopAmount(BigInt(summary.escrow)),
+    turns, receipts: turns.map(({ output, ...receipt }) => receipt),
+    reply: outputs.at(-1) ?? '',
+    execution_error: executionError ? String(executionError.message ?? executionError) : null,
+    finalized_block: (await api.rpc.chain.getHeader(finalizedHash)).number.toString(),
+    journal_debited_flop: formatFlopAmount(closeReport?.debited ?? finalJournalSnapshot.debit),
+  };
+  fs.mkdirSync(reportDir, { recursive: true, mode: 0o700 });
+  const evidenceFile = path.join(reportDir, `direct-testnet-${Date.now()}.json`);
+  fs.writeFileSync(evidenceFile, JSON.stringify(report, (_key, value) => typeof value === 'bigint' ? value.toString() : value, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  const status = settled && voucherDelta > 0n ? 'settled_and_voucher_credited' : 'settlement_pending_or_voucher_unverified';
+  console.log(JSON.stringify({ status, miner: state.miner, model, channels: report.channel_ids, turns: turns.length,
+    miner_paid_flop: formatFlopAmount(BigInt(summary.minerPaid)), voucher_delta_flop: formatFlopAmount(voucherDelta),
+    evidence_file: evidenceFile, execution_error: report.execution_error, reply: report.reply }, null, 2));
+  if (status !== 'settled_and_voucher_credited') throw new Error(`LongSession did not produce a verified voucher credit (${status})${report.execution_error ? `: ${report.execution_error}` : ''}`);
+  return { status, report, evidenceFile };
+}

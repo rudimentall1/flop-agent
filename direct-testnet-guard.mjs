@@ -746,6 +746,9 @@ const LEGACY_OPEN_CHANNEL_ALLOWLIST = new Set([
   '0xe416eba43caeb12f13b94f9b5c02e97652219a004fc301bb894a12abe1875838',
   // 2026-12-19: expired m48 pre-lock queue failure; local gate only, no close/refund transaction.
   '0x774b185f5ede7146f06abcf534898064e8876a5be32ed4773f9b5cfd18931f08',
+  // 2026-12-19: zero-turn pre-lock queue deadline; no miner payment or work; local gate only.
+  '0xe7391fab734c546343648801cff273c775891cd7b460c1a6e7f9d0b3482806eb',
+  '0xea5b0f20aa0171233117755936963fb2525163e914bfdbe1ed65cb2fa9c74470',
 ]);
 
 // Environment input is deliberately intersected with this immutable allowlist: operators
@@ -760,7 +763,9 @@ export function parseIgnoredOpenChannels(value = process.env.FLOP_IGNORE_OPEN_CH
   const expiredOrphanedPrelock500Next = '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61';
   const expiredOrphanedPrelock500Latest = '0xe416eba43caeb12f13b94f9b5c02e97652219a004fc301bb894a12abe1875838';
   const expiredOrphanedPrelock500Current = '0x774b185f5ede7146f06abcf534898064e8876a5be32ed4773f9b5cfd18931f08';
-  return [...new Set([...configured, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest, expiredOrphanedPrelock500Current])];
+  const expiredOrphanedPrelock500OlderA = '0xe7391fab734c546343648801cff273c775891cd7b460c1a6e7f9d0b3482806eb';
+  const expiredOrphanedPrelock500OlderB = '0xea5b0f20aa0171233117755936963fb2525163e914bfdbe1ed65cb2fa9c74470';
+  return [...new Set([...configured, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest, expiredOrphanedPrelock500Current, expiredOrphanedPrelock500OlderA, expiredOrphanedPrelock500OlderB])];
 }
 
 function channelIdentifier(channel) {

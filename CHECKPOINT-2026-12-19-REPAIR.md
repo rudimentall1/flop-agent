@@ -192,3 +192,7 @@ With all 10 explorer-open IDs allowlisted, `canAutoReconcile()` was tested and r
 - Read-only Qwen3-14B preflight confirmed the 17-turn workflow is discoverable, with a SOFT route, positive finalized capacity, verified endpoint proof, live `/session/offer`, and a signed offer advertising 1,024 turns. No transaction was submitted during preflight.
 - No new paid 17-turn session has been run yet. Do not mark the new workflow successful until a full 17-turn run (or an explicitly explained safe early stop) reaches Closed cooperative settlement with positive miner payment, positive aggregate G_n, and matching finalized voucher issuance.
 - All five timers remain active. No unrelated service or project was changed.
+
+### 2026-12-19 — Reconciliation allowlist parser correction
+
+The first autopilot start after enabling the new runner still returned `manual_reconciliation_required`. Root cause was not a new inference issue: the environment contained two additional old zero-turn channel IDs, but `parseIgnoredOpenChannels()` deliberately intersects environment values with the immutable `LEGACY_OPEN_CHANNEL_ALLOWLIST`, and those two IDs had not yet been added to that code allowlist. Added both verified zero-turn pre-lock failures (`0xe7391f...`, `0xea5b0f...`) to the immutable list and to the regression test. The explorer reports the other old timed-out channels with final statuses; they do not need to be allowlisted. No channel was closed, refunded, or settled. `recover-channel.mjs` remains untouched.

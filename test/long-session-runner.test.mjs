@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -224,4 +224,80 @@ test('request IDs are unique per session run but stable for replay within the sa
   assert.equal(longSessionRequestId(taskHash, runA, 4), longSessionRequestId(taskHash, runA, 4));
   assert.notEqual(longSessionRequestId(taskHash, runA, 4), longSessionRequestId(taskHash, runB, 4));
   assert.throws(() => longSessionRequestId(taskHash, runA, 18), /identity/);
+});
+
+test('LongSession refreshes a live write RPC and separate read RPC before meter verification', async () => {
+  const disconnected = [];
+  const oldApi = { disconnect: async () => disconnected.push('old') };
+  const writeApi = {
+    rpc: { chain: { getFinalizedHead: async () => '0xfinal', getHeader: async () => ({ number: { toString: () => '1234' } }) } },
+    query: {
+      system: { account: async () => ({ data: { free: { toString: () => '9000000000000000000' }, reserved: { toString: () => '1000000000000000000' } } }) },
+      assets: { account: async () => ({ isSome: true, unwrap: () => ({ balance: { toString: () => '1230000000000000000' } }) }) },
+    },
+    disconnect: async () => disconnected.push('write'),
+  };
+  const readApi = { disconnect: async () => disconnected.push('read') };
+  const calls = [];
+  const sdkModule = { connectFlopApi: async (url, rpc, options) => { calls.push({ url, rpc, options }); return url.startsWith('wss:') ? writeApi : readApi; } };
+  const state = { api: oldApi, pair: { address: '5Agent' }, identity: { modelHash: '0xmodel' }, report: {} };
+  const result = await refreshLongSessionChainState({
+    state, sdkModule, model: 'qwen/qwen3-14b', computeChannel: {}, u8aToHex: value => value,
+    readRpc: 'https://read.test', writeRpc: 'wss://write.test',
+    loadMeter: async ({ api, modelHash }) => { assert.equal(api, readApi); assert.equal(modelHash, '0xmodel'); return { archHash: '0xarch' }; },
+  });
+  assert.equal(result.api, writeApi);
+  assert.equal(result.meter.archHash, '0xarch');
+  assert.equal(state.api, writeApi);
+  assert.equal(state.finalizedBlock, 1234n);
+  assert.equal(state.voucherBalance, 1230000000000000000n);
+  assert.equal(state.report.free_balance_flop, '9');
+  assert.equal(state.report.reserved_balance_flop, '1');
+  assert.equal(state.report.agent_voucher_balance_flop, '1.23');
+  assert.deepEqual(calls.map(call => call.url), ['wss://write.test', 'https://read.test']);
+  assert.deepEqual(disconnected.sort(), ['old', 'read']);
+});
+
+test('LongSession RPC refresh fails closed before spend when fresh meter verification fails', async () => {
+  const disconnected = [];
+  const oldApi = { disconnect: async () => disconnected.push('old') };
+  const writeApi = {
+    rpc: { chain: { getFinalizedHead: async () => '0xfinal', getHeader: async () => ({ number: { toString: () => '1234' } }) } },
+    query: {
+      system: { account: async () => ({ data: { free: { toString: () => '1' }, reserved: { toString: () => '0' } } }) },
+      assets: { account: async () => ({ isSome: false }) },
+    },
+    disconnect: async () => disconnected.push('write'),
+  };
+  const readApi = { disconnect: async () => disconnected.push('read') };
+  const state = { api: oldApi, pair: { address: '5Agent' }, identity: { modelHash: '0xmodel' }, report: {} };
+  await assert.rejects(() => refreshLongSessionChainState({
+    state,
+    sdkModule: { connectFlopApi: async url => url.startsWith('wss:') ? writeApi : readApi },
+    model: 'qwen/qwen3-14b', computeChannel: {}, u8aToHex: value => value,
+    loadMeter: async () => { throw new Error('meter mismatch'); },
+  }), /PRE_SUBMIT: fresh Testnet RPC\/model-meter verification failed/);
+  assert.equal(state.api, oldApi);
+  assert.deepEqual(disconnected.sort(), ['old', 'read', 'write']);
+});
+
+
+test('LongSession does not hang when the preflight RPC has already idle-disconnected', async () => {
+  const writeApi = {
+    rpc: { chain: { getFinalizedHead: async () => '0xfinal', getHeader: async () => ({ number: { toString: () => '1234' } }) } },
+    query: {
+      system: { account: async () => ({ data: { free: { toString: () => '9000000000000000000' }, reserved: { toString: () => '0' } } }) },
+      assets: { account: async () => ({ isSome: false }) },
+    },
+    disconnect: async () => {},
+  };
+  const readApi = { disconnect: async () => {} };
+  const state = { api: { disconnect: () => new Promise(() => {}) }, pair: { address: '5Agent' }, identity: { modelHash: '0xmodel' }, report: {} };
+  const result = await refreshLongSessionChainState({
+    state, sdkModule: { connectFlopApi: async url => url.startsWith('wss:') ? writeApi : readApi },
+    model: 'qwen/qwen3-14b', computeChannel: {}, u8aToHex: value => value,
+    loadMeter: async () => ({ archHash: '0xarch' }), disconnectTimeoutMs: 20,
+  });
+  assert.equal(result.api, writeApi);
+  assert.equal(state.api, writeApi);
 });

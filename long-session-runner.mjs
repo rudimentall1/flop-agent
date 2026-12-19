@@ -223,6 +223,63 @@ export function buildLongSessionMessages(prompt, priorOutputs, step, maxTurns = 
   return messages;
 }
 
+async function disconnectQuietly(api, timeoutMs = 1500) {
+  if (typeof api?.disconnect !== 'function') return;
+  let timer;
+  await Promise.race([
+    Promise.resolve().then(() => api.disconnect()).catch(() => {}),
+    new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+  ]);
+  if (timer) clearTimeout(timer);
+}
+
+export async function refreshLongSessionChainState({
+  state, sdkModule, model, computeChannel, u8aToHex,
+  loadMeter = loadVerifiedModelMeter,
+  readRpc = process.env.FLOP_TESTNET_READ_RPC ?? 'https://testnet.flop.network',
+  writeRpc = process.env.FLOP_TESTNET_WRITE_RPC ?? 'wss://testnet.flop.network',
+  disconnectTimeoutMs = 1500,
+}) {
+  if (!state?.api || !state?.pair?.address || !state?.identity?.modelHash || typeof sdkModule?.connectFlopApi !== 'function') {
+    throw new Error('LongSession requires a verified preflight state and SDK RPC connector');
+  }
+  const previousApi = state.api;
+  let writeApi;
+  let readApi;
+  try {
+    // Route discovery can take over a minute; the preflight WebSocket may be idle-closed by the RPC load balancer.
+    // Reconnect immediately before the first paid-session operation, and use a separate HTTP read connection for the model meter.
+    writeApi = await sdkModule.connectFlopApi(writeRpc, undefined, { expectedGenesisHash: GENESIS });
+    const finalizedHash = await writeApi.rpc.chain.getFinalizedHead();
+    const header = await writeApi.rpc.chain.getHeader(finalizedHash);
+    const [account, voucherAccount] = await Promise.all([
+      writeApi.query.system.account(state.pair.address),
+      writeApi.query.assets.account(VOUCHER_ASSET, state.pair.address),
+    ]);
+    readApi = await sdkModule.connectFlopApi(readRpc, undefined, { expectedGenesisHash: GENESIS });
+    const meter = await loadMeter({ model, modelHash: state.identity.modelHash, api: readApi, computeChannel, u8aToHex });
+    const finalizedBlock = BigInt(header.number.toString());
+    const voucherBalance = voucherAccount.isSome ? BigInt(voucherAccount.unwrap().balance.toString()) : 0n;
+    state.api = writeApi;
+    state.finalizedBlock = finalizedBlock;
+    state.voucherBalance = voucherBalance;
+    state.report = {
+      ...(state.report ?? {}),
+      finalized_block: finalizedBlock.toString(),
+      free_balance_flop: formatFlopAmount(BigInt(account.data.free.toString())),
+      reserved_balance_flop: formatFlopAmount(BigInt(account.data.reserved.toString())),
+      agent_voucher_balance_flop: formatFlopAmount(voucherBalance),
+    };
+    return { api: writeApi, meter };
+  } catch (error) {
+    await disconnectQuietly(writeApi, disconnectTimeoutMs);
+    throw new Error(`PRE_SUBMIT: fresh Testnet RPC/model-meter verification failed: ${error.message}`, { cause: error });
+  } finally {
+    await disconnectQuietly(readApi, disconnectTimeoutMs);
+    await disconnectQuietly(previousApi, disconnectTimeoutMs);
+  }
+}
+
 export function longSessionRequestId(taskHash, runId, step) {
   if (!/^[0-9a-f]{64}$/i.test(String(taskHash)) || typeof runId !== 'string' || !/^[0-9a-f-]{36}$/i.test(runId) || !Number.isSafeInteger(step) || step < 1 || step > LONG_SESSION_TARGET_TURNS) {
     throw new Error('LongSession request identity is invalid');
@@ -348,9 +405,8 @@ export async function runLongSessionTask({
   const { u8aToHex } = await import(sdk.polkadot.utilUrl);
   const { decodeAddress, signatureVerify } = await import(sdk.polkadot.utilCryptoUrl);
   const { sessionOfferMessage } = await import(new URL('./compute-channel/offers.js', sdk.sdkUrl).href);
-  const api = state.api;
+  const { api, meter } = await refreshLongSessionChainState({ state, sdkModule, model, computeChannel, u8aToHex });
   const modelIdentity = { ...state.identity, backendModelName: state.identity.registryModel };
-  const meter = await loadVerifiedModelMeter({ model, modelHash: state.identity.modelHash, api, computeChannel, u8aToHex });
   const minChannelPlanck = routeMinimumEscrow(state.report);
   if (minChannelPlanck > ask.escrow) throw new Error('route minimum escrow exceeds the explicitly confirmed channel cap');
 

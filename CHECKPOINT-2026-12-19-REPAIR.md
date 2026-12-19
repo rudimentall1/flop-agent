@@ -204,3 +204,13 @@ The first 17-turn production dispatch stopped before any chain transaction. The 
 Fixed the signed-minimum reader to accept both SDK shapes, return the actual signed minimum from offer validation, and pass that value into the paid guard for both signed-offer and bare-open paths. Prefetched-offer escrow checks also accept both field names. The report workflow label now identifies the 17-phase executor. `isDefinitelyPreSubmitFailure()` recognizes an explicit `PRE_SUBMIT:` marker even when nested in a JSON report, so this exact safe pre-submit failure cannot strand the autopilot in `ambiguous_paid_operation`.
 
 Validation after the fix: production suite **135/135 passed**, `node --check` passed. `recover-channel.mjs` SHA256 remains `d841c031aabcd3ee55c24916759afad4dbd6768ec0e95d4635cde89badd8a98d`; no recovery code or refund cap changed. The current failed attempt remains safe to reconcile automatically because no channel exists on-chain; no retry has been launched yet.
+
+### 2026-12-19 — Refresh RPC connections after long route discovery
+
+The second 17-turn dispatch remained before any chain write for over five minutes. Evidence: no new channel in explorer/storage, no pending extrinsic signed by the agent wallet, no new spend-journal entry, and no active TCP socket on the child process. The long route-discovery phase had left the preflight WebSocket idle; the subsequent model-meter storage query on that stale API never resolved. The process was stopped only after confirming zero pending agent extrinsics and no channel created. No FLOP was spent.
+
+Fixed by `refreshLongSessionChainState()` immediately before LongSession work: reconnect a fresh Testnet WebSocket for all write/runtime operations; open a separate HTTP read connection for the verified model-meter query; refresh finalized block, wallet free/reserved balance and Agent Voucher balance; replace `state.api` so post-session verification also uses the fresh connection; and bound disconnection of the old idle WebSocket so it cannot hang cleanup.
+
+Real Testnet read-only integration check passed in **5.2 seconds**: fresh write API connected, fresh HTTP API verified the Qwen3-14B architecture hash `0x21be0cda...`, finalized block `1640047`, free balance `53.394046594613576832` FLOP, reserved `1` FLOP, Agent Voucher balance `166.523325682532657762`. No transaction was submitted during this check.
+
+Production suite after this change: **138/138 passed**. The previously stopped dispatch is safe to reset to a retryable pre-submit state because it created no channel and no pending transaction. Do not count it as a paid session.

@@ -1014,3 +1014,8 @@ test('no-free-capacity offer response is classified as a capacity race', () => {
   assert.equal(isCapacityRaceText('miner /session/offer returned HTTP 503: {\"error\":\"no free capacity for another offer\"}'), true);
   assert.equal(isCapacityRaceText('500 internal server error'), false);
 });
+
+test('fully_reserved finalized miner capacity is classified as a retryable capacity race', () => {
+  assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=6'), true);
+  assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=0'), true);
+});

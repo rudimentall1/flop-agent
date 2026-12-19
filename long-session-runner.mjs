@@ -207,13 +207,19 @@ export function aggregateLongSessionSettlements(records, capturedSettlements) {
     const channel = String(record.channel ?? '').toLowerCase();
     const settled = captures.get(channel);
     const txHash = String(settled?.txHash ?? '');
-    if (record.state !== 'closed' || settled?.cooperative !== true || !/^0x[0-9a-f]{64}$/i.test(txHash)) {
+    let paid = 0n;
+    let workGn = 0n;
+    try {
+      paid = BigInt(String(settled?.minerPaid ?? '0'));
+      workGn = BigInt(String(settled?.aggregateGn ?? '0'));
+    } catch { /* malformed settlement amounts fail closed */ }
+    if (record.state !== 'closed' || settled?.cooperative !== true || !/^0x[0-9a-f]{64}$/i.test(txHash) || paid <= 0n || workGn <= 0n) {
       everyUsedChannelSettled = false;
       continue;
     }
-    minerPaid += BigInt(String(settled.minerPaid ?? '0'));
+    minerPaid += paid;
     burned += BigInt(String(settled.burned ?? '0'));
-    aggregateGn += BigInt(String(settled.aggregateGn ?? '0'));
+    aggregateGn += workGn;
     txHashes.push(txHash);
   }
   const allRecordsClosed = rows.length > 0 && rows.every(record => record.state === 'closed');
@@ -420,8 +426,8 @@ export async function runLongSessionTask({
     const at = await api.at(head);
     const accepted = await at.query.hwCalibration.benchmarkBurstCaps(state.miner);
     const tier = accepted.isSome ? accepted.unwrap().assuranceTier?.toString?.() ?? String(accepted.unwrap().assuranceTier ?? '') : '';
-    if (!['soft', 'hard'].includes(tier.trim().toLowerCase())) {
-      throw new Error(`refusing long-session ${kind}: miner assurance tier is ${tier || 'unknown'}; only recognized SOFT/HARD tiers are accepted`);
+    if (tier.trim().toLowerCase() !== 'hard') {
+      throw new Error(`refusing long-session ${kind}: miner assurance tier is ${tier || 'unknown'}; HARD attestation is required until the SOFT settlement/dispute path is verified`);
     }
   };
 

@@ -22,7 +22,7 @@ test('settlement aggregation requires every used channel to be closed and have a
   ];
   const captured = records.map((r, i) => ({
     channelId: r.channel,
-    settled: { cooperative: true, txHash: '0x' + String(i + 1).padStart(64, '0'), minerPaid: String((i + 1) * 100), burned: '0' },
+    settled: { cooperative: true, txHash: '0x' + String(i + 1).padStart(64, '0'), minerPaid: String((i + 1) * 100), burned: '0', aggregateGn: String((i + 1) * 10) },
   }));
   const result = aggregateLongSessionSettlements(records, captured);
   assert.equal(result.cooperative, true);
@@ -53,14 +53,15 @@ test('verified inference without cooperative=true and a finalized settlement tx 
   // Neither a missing tx nor a tx without cooperative=true is enough.
   assert.equal(settlementIsConfirmed('Closed', { cooperative: true, txHash: null }), false);
   assert.equal(settlementIsConfirmed('Closed', { cooperative: false, txHash: '0x' + '55'.repeat(32) }), false);
-  assert.equal(settlementIsConfirmed('Closed', { cooperative: true, txHash: '0x' + '66'.repeat(32) }), true);
+  assert.equal(settlementIsConfirmed('Closed', { cooperative: true, txHash: '0x' + '66'.repeat(32), minerPaid: '1', aggregateGn: '1' }), true);
+  assert.equal(settlementIsConfirmed('Closed', { cooperative: true, txHash: '0x' + '66'.repeat(32), minerPaid: '0', aggregateGn: '1' }), false);
 });
 
 test('orphaned or unused channels cannot be reported as a successful cooperative session', () => {
   const records = [
     { channel: '0x' + '11'.repeat(32), state: 'orphaned', turns: 1, escrow: '200' },
   ];
-  const captured = [{ channelId: records[0].channel, settled: { cooperative: true, txHash: '0x' + '33'.repeat(32), minerPaid: '200', burned: '0' } }];
+  const captured = [{ channelId: records[0].channel, settled: { cooperative: true, txHash: '0x' + '33'.repeat(32), minerPaid: '200', burned: '0', aggregateGn: '20' } }];
   assert.equal(aggregateLongSessionSettlements(records, captured).cooperative, false);
   assert.equal(aggregateLongSessionSettlements([{ ...records[0], turns: 0 }], []).cooperative, false);
 });

@@ -53,23 +53,30 @@ test('fee caps live only in route.conf; fee-window.conf must not override them',
   assert.ok(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER') !== null, 'route.conf sets FLOP_MAX_FEE_MULTIPLIER');
 });
 
-test('keepalive fee cap must exceed the regular cap or the keepalive branch can never activate', () => {
+test('expensive Faucet keepalive fee escalation is disabled for paid compute', () => {
   const feeWindow = readConf('fee-window.conf');
-  const route = readConf('route.conf');
-  const keepaliveCap = Number(envValue(feeWindow, 'FLOP_KEEPALIVE_MAX_OPEN_FEE'));
-  const regularCap = Number(envValue(route, 'FLOP_MAX_OPEN_FEE'));
-  assert.ok(Number.isFinite(keepaliveCap) && keepaliveCap > 0, 'FLOP_KEEPALIVE_MAX_OPEN_FEE set');
-  assert.ok(keepaliveCap > regularCap,
-    `keepalive cap ${keepaliveCap} must exceed regular cap ${regularCap}`);
+  assert.equal(envValue(feeWindow, 'FLOP_KEEPALIVE_MAX_OPEN_FEE'), null,
+    'paid inference must not raise its opening-fee cap merely to trigger a refill');
+  assert.equal(envValue(feeWindow, 'FLOP_KEEPALIVE_MAX_FEE_MULTIPLIER'), null);
 });
 
-test('daily cap must cover the faucet 100 FLOP rolling ceiling so grants are never stranded', () => {
+test('daily spend and escrow caps remain a bounded pilot budget independent of Faucet grant ceiling', () => {
   const feeWindow = readConf('fee-window.conf');
   const dailyCap = Number(envValue(feeWindow, 'FLOP_DAILY_CAP'));
   const escrowCap = Number(envValue(feeWindow, 'FLOP_AUTO_MAX_ESCROW'));
-  assert.ok(Number.isFinite(dailyCap) && dailyCap >= 100,
-    `FLOP_DAILY_CAP ${dailyCap} must cover the faucet agent ceiling of 100 FLOP / rolling 24 h`);
-  assert.ok(Number.isFinite(escrowCap) && escrowCap <= dailyCap, 'escrow cap fits inside the daily cap');
+  assert.ok(Number.isFinite(dailyCap) && dailyCap > 0 && dailyCap <= 5,
+    `FLOP_DAILY_CAP ${dailyCap} must remain at or below the 5 FLOP pilot ceiling`);
+  assert.ok(Number.isFinite(escrowCap) && escrowCap > 0 && escrowCap <= 2,
+    `FLOP_AUTO_MAX_ESCROW ${escrowCap} must remain at or below the 2 FLOP pilot ceiling`);
+  assert.ok(escrowCap <= dailyCap, 'one session escrow cap fits inside the daily pilot budget');
+  assert.equal(envValue(feeWindow, 'FLOP_AUTO_RESERVE'), '3', 'protected 3 FLOP operating reserve remains enabled');
+});
+
+test('opening fee limits stay economical relative to a low-escrow pilot session', () => {
+  const route = readConf('route.conf');
+  assert.ok(Number(envValue(route, 'FLOP_MAX_OPEN_FEE')) <= 0.10);
+  assert.ok(Number(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER')) <= 10);
+  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
 });
 
 // SDK >= 0.17 (first line exposing computeChannel.LongSession) ships in CLI >= 0.12.x.

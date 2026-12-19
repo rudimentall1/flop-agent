@@ -173,6 +173,7 @@ test('auto-reconcile ignores only explicitly configured legacy channel IDs and r
   const expiredOrphanedPrelock500 = '0x0af22b53dffe639b3a16b00a1d3aca6a9bc23768f05e6461fda3f70157f78e82';
   const expiredOrphanedPrelock500Next = '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61';
   const expiredOrphanedPrelock500Latest = '0xe416eba43caeb12f13b94f9b5c02e97652219a004fc301bb894a12abe1875838';
+  const latestExpiredPrelock = '0x774b185f5ede7146f06abcf534898064e8876a5be32ed4773f9b5cfd18931f08';
   const unknown = '0x' + 'a'.repeat(64);
   const now = 10_000_000_000;
   const old = { status: 'running', startedAt: now - 3_600_000 };
@@ -184,14 +185,16 @@ test('auto-reconcile ignores only explicitly configured legacy channel IDs and r
     { id: expiredOrphanedPrelock500, status: 'Open' },
     { id: expiredOrphanedPrelock500Next, status: 'Open' },
     { id: expiredOrphanedPrelock500Latest, status: 'Open' },
+    { id: latestExpiredPrelock, status: 'Open' },
   ];
-  assert.deepEqual(parseIgnoredOpenChannels(`${legacyA}, ${legacyB},${approvedOpen},${expiredOrphaned},${unknown}`), [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest]);
+  assert.deepEqual(parseIgnoredOpenChannels(`${legacyA}, ${legacyB},${approvedOpen},${expiredOrphaned},${latestExpiredPrelock},${unknown}`), [legacyA, legacyB, approvedOpen, expiredOrphaned, latestExpiredPrelock, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest]);
   assert.ok(parseIgnoredOpenChannels().includes(expiredOrphaned), 'expired_orphaned channel is included even when systemd env omits it');
   assert.ok(parseIgnoredOpenChannels().includes(expiredOrphanedPrelock500), 'expired_orphaned_prelock_500 channel is always ignored for new-session gating');
   assert.ok(parseIgnoredOpenChannels().includes(expiredOrphanedPrelock500Next), 'second expired_orphaned_prelock_500 channel is always ignored for new-session gating');
   assert.ok(parseIgnoredOpenChannels().includes(expiredOrphanedPrelock500Latest), 'latest expired_orphaned_prelock_500 channel is always ignored for new-session gating');
+  assert.ok(parseIgnoredOpenChannels().includes(latestExpiredPrelock), 'current expired pre-lock channel is allowlisted for local reconciliation only');
   assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, []).ok, false);
-  assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest]).ok, true);
+  assert.equal(canAutoReconcile(old, channels, now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest, latestExpiredPrelock]).ok, true);
   assert.equal(canAutoReconcile(old, [...channels, { id: unknown, status: 'Open' }], now, 45 * 60_000, [legacyA, legacyB, approvedOpen, expiredOrphaned]).ok, false);
 });
 
@@ -232,11 +235,14 @@ test('blocks paid work before the finalized activation block', () => {
   assert.equal(requireScoredPhase('600000', 600000n), 600000n);
 });
 
-test('only treats a finalized cooperative closed channel as settled', () => {
-  assert.equal(settlementIsConfirmed('Closed', { cooperative: true, txHash: `0x${'a'.repeat(64)}` }), true);
-  assert.equal(settlementIsConfirmed('Open', { cooperative: true, txHash: `0x${'a'.repeat(64)}` }), false);
-  assert.equal(settlementIsConfirmed('Closed', { cooperative: false, txHash: `0x${'a'.repeat(64)}` }), false);
-  assert.equal(settlementIsConfirmed('Closed', { cooperative: true, txHash: 'pending' }), false);
+test('only treats a finalized cooperative closed channel with positive miner payment and work as settled', () => {
+  const paid = { cooperative: true, txHash: `0x${'a'.repeat(64)}`, minerPaid: '100', aggregateGn: '1' };
+  assert.equal(settlementIsConfirmed('Closed', paid), true);
+  assert.equal(settlementIsConfirmed('Open', paid), false);
+  assert.equal(settlementIsConfirmed('Closed', { ...paid, cooperative: false }), false);
+  assert.equal(settlementIsConfirmed('Closed', { ...paid, txHash: 'pending' }), false);
+  assert.equal(settlementIsConfirmed('Closed', { ...paid, minerPaid: '0' }), false);
+  assert.equal(settlementIsConfirmed('Closed', { ...paid, aggregateGn: '0' }), false);
 });
 
 test('selects only fresh routable signed-offer candidates and ranks by escrow', () => {
@@ -413,7 +419,8 @@ test('reports the complete balance requirement including the protected reserve',
 
 test('counts every finalized cooperative compute settlement against the daily spend cap', async () => {
   const { isSettledComputeReport } = await import('../direct-testnet-guard.mjs');
-  assert.equal(isSettledComputeReport({ escrow_flop: '0.01', settlement: { cooperative: true, txHash: `0x${'a'.repeat(64)}` } }), true);
+  assert.equal(isSettledComputeReport({ escrow_flop: '0.01', settlement: { cooperative: true, txHash: `0x${'a'.repeat(64)}`, minerPaid: '1', aggregateGn: '1' } }), true);
+  assert.equal(isSettledComputeReport({ escrow_flop: '0.01', settlement: { cooperative: true, txHash: `0x${'a'.repeat(64)}`, minerPaid: '0', aggregateGn: '1' } }), false);
   assert.equal(isSettledComputeReport({ escrow_flop: '5', settlement: { cooperative: false, txHash: `0x${'a'.repeat(64)}` } }), false);
   assert.equal(isSettledComputeReport({ escrow_flop: '5', settlement: { cooperative: true, txHash: 'pending' } }), false);
 });
@@ -759,7 +766,7 @@ test('counts actual miner-paid compute, not the full escrow, against the daily s
   const { settledInferenceSpendRaw, formatFlopAmount } = await import('../direct-testnet-guard.mjs');
   const report = {
     escrow_flop: '5',
-    settlement: { cooperative: true, txHash: '0x' + 'a'.repeat(64), minerPaid: '4250000000000000000' },
+    settlement: { cooperative: true, txHash: '0x' + 'a'.repeat(64), minerPaid: '4250000000000000000', aggregateGn: '4346' },
   };
   assert.equal(formatFlopAmount(settledInferenceSpendRaw(report)), '4.25');
   assert.equal(settledInferenceSpendRaw({ ...report, settlement: { ...report.settlement, cooperative: false } }), 0n);
@@ -840,13 +847,14 @@ test('requires a live miner /session/offer response before a paid open', async (
   assert.equal(assessMinerOfferProbe(200, { offer: { nonce: '123' }, minerSignature: '0x01' }).eligible, true);
 });
 
-test('accepts recognized SOFT and HARD calibration tiers for payable route preflight', async () => {
+test('paid route preflight rejects SOFT and requires HARD attestation', async () => {
   const { assessMinerCapacity } = await import('../direct-testnet-guard.mjs');
-  for (const assuranceTier of ['Soft', 'Hard']) {
-    const result = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier });
-    assert.equal(result.eligible, true);
-    assert.equal(result.assuranceTier, assuranceTier);
-  }
+  const hard = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Hard' });
+  assert.equal(hard.eligible, true);
+  assert.equal(hard.assuranceTier, 'Hard');
+  const soft = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Soft' });
+  assert.equal(soft.eligible, false);
+  assert.match(soft.reason, /SOFT settlement\/dispute path/i);
   assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n }).eligible, false);
 });
 
@@ -868,20 +876,22 @@ test('prefers the autopilot preflight miner but keeps other verified miners as f
   assert.deepEqual(prioritizePreferredRoute([a, b, c], null, null), [a, b, c]);
 });
 
-test('allows SOFT and HARD miners only when finalized calibrated capacity is positive', async () => {
+test('paid inference requires HARD assurance and positive finalized unreserved capacity', async () => {
   const { assessMinerCapacity } = await import('../direct-testnet-guard.mjs');
-  for (const assuranceTier of ['Soft', 'Hard']) {
-    const result = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier });
-    assert.equal(result.eligible, true, `${assuranceTier} should not be rejected solely by tier`);
-  }
+  const hard = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Hard' });
+  assert.equal(hard.eligible, true);
+  const soft = assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Soft' });
+  assert.equal(soft.eligible, false);
+  assert.match(soft.reason, /HARD/i);
   assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 35347n, assuranceTier: 'Unknown' }).eligible, false);
-  assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 0n, assuranceTier: 'Soft' }).eligible, false);
-  assert.equal(assessMinerCapacity({ fits: false, cap: 172722n, free: 35347n, assuranceTier: 'Soft' }).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: true, cap: 172722n, free: 0n, assuranceTier: 'Hard' }).eligible, false);
+  assert.equal(assessMinerCapacity({ fits: false, cap: 172722n, free: 35347n, assuranceTier: 'Hard' }).eligible, false);
 });
 
 
-test('classifies inference turn timeout as a miner failure for avoidance', () => {
+test('classifies turn timeouts and pre-lock queue deadline failures as miner failures', () => {
   assert.equal(isMinerTurnTimeout('execution_error: turn 0 timed out after 180005ms'), true);
+  assert.equal(isMinerTurnTimeout('https://m48.flopmesh.com/session/turn → 500 {\"error\":\"AbortError: Pre-lock queue deadline exceeded before vLLM lock\"}'), true);
   assert.equal(isMinerTurnTimeout('turn 1 completed in 1200ms'), false);
 });
 

@@ -40,13 +40,16 @@ test('previously timed-out and refunded miner can be held in TTL quarantine with
   assert.match(result.reason, /timeout.*refund confirmed/);
 });
 
-test('prelock turn failures quarantine endpoint and miner/model for 90 minutes', () => {
+test('prelock turn failures quarantine endpoint and miner/model for 12 hours, extending repeats to 24 hours', () => {
   const first = recordPrelockTurnFailure({}, { endpoint: 'https://m48.flopmesh.com', miner: 'miner-a', model: 'qwen/qwen3-4b', now: 10_000, detail: 'Pre-lock queue deadline exceeded before vLLM lock' });
-  assert.equal(first.cooldownUntil, 10_000 + 90 * 60_000);
+  assert.equal(first.cooldownUntil, 10_000 + 12 * 60 * 60_000);
   assert.equal(isEndpointQuarantined(first.state, 'https://m48.flopmesh.com', 10_001), true);
   assert.equal(isMinerModelQuarantined(first.state, 'miner-a', 'qwen/qwen3-4b', 10_001), true);
   assert.equal(isMinerModelQuarantined(first.state, 'miner-a', 'qwen/qwen3-1.7b', 10_001), false);
   assert.equal(isEndpointQuarantined(first.state, 'https://m48.flopmesh.com', first.cooldownUntil), false);
+  const second = recordPrelockTurnFailure(first.state, { endpoint: 'https://m48.flopmesh.com', miner: 'miner-a', model: 'qwen/qwen3-4b', now: 20_000, detail: 'repeated pre-lock failure' });
+  assert.equal(second.cooldownUntil, 20_000 + 24 * 60 * 60_000);
+  assert.equal(isEndpointQuarantined(second.state, 'https://m48.flopmesh.com', 20_001), true);
 });
 
 test('three consecutive prelock turn failures trigger network backoff; successful turn resets counter', () => {

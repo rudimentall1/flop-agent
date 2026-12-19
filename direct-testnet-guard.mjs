@@ -172,8 +172,13 @@ export function requireScoredPhase(activationBlock, finalizedBlock) {
 }
 
 export function settlementIsConfirmed(channelState, settlement) {
-  return channelState === 'Closed' && settlement?.cooperative === true &&
-    typeof settlement.txHash === 'string' && /^0x[0-9a-f]{64}$/i.test(settlement.txHash);
+  if (channelState !== 'Closed' || settlement?.cooperative !== true ||
+      typeof settlement.txHash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(settlement.txHash)) return false;
+  try {
+    return BigInt(String(settlement.minerPaid ?? '0')) > 0n && BigInt(String(settlement.aggregateGn ?? '0')) > 0n;
+  } catch {
+    return false;
+  }
 }
 
 export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled) {
@@ -306,9 +311,15 @@ export function hasVoucherTransferSupport(tx) {
 }
 
 export function isSettledComputeReport(report) {
-  return report?.settlement?.cooperative === true &&
-    typeof report.settlement.txHash === 'string' && /^0x[0-9a-f]{64}$/i.test(report.settlement.txHash) &&
-    typeof report.escrow_flop === 'string';
+  if (report?.settlement?.cooperative !== true ||
+      typeof report.settlement.txHash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(report.settlement.txHash) ||
+      typeof report.escrow_flop !== 'string') return false;
+  try {
+    return BigInt(String(report.settlement.minerPaid ?? '0')) > 0n &&
+      BigInt(String(report.settlement.aggregateGn ?? '0')) > 0n;
+  } catch {
+    return false;
+  }
 }
 
 export function effectivePreflightEscrow(selectedOffer) {
@@ -333,8 +344,8 @@ export function assessMinerCapacity(capacity) {
   }
   const assuranceTier = String(capacity.assuranceTier ?? '').trim();
   const normalizedTier = assuranceTier.toLowerCase();
-  if (!['soft', 'hard'].includes(normalizedTier)) {
-    return { eligible: false, reason: `miner assurance tier is ${assuranceTier || 'unknown'}; only recognized SOFT/HARD tiers are accepted`, cap, free, assuranceTier };
+  if (normalizedTier !== 'hard') {
+    return { eligible: false, reason: `miner assurance tier is ${assuranceTier || 'unknown'}; paid inference requires HARD attestation until the SOFT settlement/dispute path is verified`, cap, free, assuranceTier };
   }
   if (capacity.fits !== true || cap <= 0n || free <= 0n) {
     return { eligible: false, reason: capacity.reason ?? 'miner has no positive unreserved calibrated capacity', cap, free, assuranceTier };
@@ -495,7 +506,9 @@ export function parseAvoidMiners(text) {
 }
 
 export function isMinerTurnTimeout(text) {
-  return /turn\s+\d+\s+timed out after\s+\d+ms/i.test(String(text ?? ''));
+  const value = String(text ?? '');
+  return /turn\s+\d+\s+timed out after\s+\d+ms/i.test(value) ||
+    /Pre-lock queue deadline exceeded before vLLM lock/i.test(value);
 }
 
 export function offerNoncePreflightAllowed(nonceUsed, longSessionEnabled) {
@@ -702,6 +715,8 @@ const LEGACY_OPEN_CHANNEL_ALLOWLIST = new Set([
   '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61',
   // expired_orphaned_prelock_500: local reconciliation bypass only; never close or refund.
   '0xe416eba43caeb12f13b94f9b5c02e97652219a004fc301bb894a12abe1875838',
+  // 2026-12-19: expired m48 pre-lock queue failure; local gate only, no close/refund transaction.
+  '0x774b185f5ede7146f06abcf534898064e8876a5be32ed4773f9b5cfd18931f08',
 ]);
 
 // Environment input is deliberately intersected with this immutable allowlist: operators
@@ -715,7 +730,8 @@ export function parseIgnoredOpenChannels(value = process.env.FLOP_IGNORE_OPEN_CH
   const expiredOrphanedPrelock500 = '0x0af22b53dffe639b3a16b00a1d3aca6a9bc23768f05e6461fda3f70157f78e82';
   const expiredOrphanedPrelock500Next = '0xc8db15d4167d0fc4de9e66c4c314221a0d7841dc48afb56e43ac8e7e06c4db61';
   const expiredOrphanedPrelock500Latest = '0xe416eba43caeb12f13b94f9b5c02e97652219a004fc301bb894a12abe1875838';
-  return [...new Set([...configured, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest])];
+  const expiredOrphanedPrelock500Current = '0x774b185f5ede7146f06abcf534898064e8876a5be32ed4773f9b5cfd18931f08';
+  return [...new Set([...configured, expiredOrphaned, expiredOrphanedPrelock500, expiredOrphanedPrelock500Next, expiredOrphanedPrelock500Latest, expiredOrphanedPrelock500Current])];
 }
 
 function channelIdentifier(channel) {

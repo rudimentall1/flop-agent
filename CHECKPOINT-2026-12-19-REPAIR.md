@@ -43,3 +43,50 @@ The recovery timer remains active and will retry according to its existing polic
 - No edits to `flop-recover.service` or `flop-recover.timer`; no manual refund transaction.
 - All five timers remain active: recover, faucet, watchdog, autopilot and monitor.
 - No changes to unrelated services, nodes or bots. No additional inference transaction was launched during this repair.
+
+## 2026-12-19 — Revenue-integrity rework (supersedes earlier operating caps above)
+
+### Corrected design assumptions
+
+The agent is a Testnet inference buyer: it pays miners for compute. A voucher balance movement alone is not proof of paid inference and is not cash revenue. A completed paid cycle now requires a Closed channel, a cooperative settlement with a valid finalized transaction hash, positive `minerPaid`, positive `aggregateGn`, and a positive matching Agent Voucher balance delta. A channel closure or voucher movement without the positive paid settlement evidence is not counted as successful work.
+
+The previous paid-route preflight admitted both SOFT and HARD miner assurance tiers. This was inconsistent with the current protocol documents and observed settlement path: the SOFT end-to-end settlement/dispute route remains unverified/not fully wired. Paid inference therefore now requires HARD attestation in both the early capacity preflight and the immediate pre-spend guard. SOFT is not enabled merely to create activity.
+
+### Code changes deployed to production
+
+- `direct-testnet-guard.mjs`: HARD-only paid inference gate; confirmed settlement requires valid tx hash, `minerPaid > 0`, and `aggregateGn > 0`; settled-report accounting uses the same positive-payment/work criteria; pre-lock queue deadline is classified as a miner failure.
+- `long-session-runner.mjs`: settlement aggregation refuses zero-payment or zero-work cooperative receipts; final pre-spend attestation requires HARD.
+- `direct-auto.mjs`: only counts a session as successful when the report has positive cooperative paid work, consistent top-level and nested settlement tx hashes, Closed state, and a positive voucher delta.
+- `miner-pool.mjs`: pre-lock queue deadline quarantines the endpoint and miner/model for 12 hours; repeated failure extends quarantine to 24 hours. Network-wide three-failure backoff remains 90 minutes.
+- Current failed pre-lock endpoint history migrated in `/opt/flop-agent/data/miner-quarantine.json`: m48 repeated failure to 24 hours; m12 and m16 failures to 12 hours. Original data backed up as `data/miner-quarantine.json.pre-revenue-fix-20261219.bak`.
+- Latest m48 open-channel ID added to local reconciliation allowlist. This only permits local stale-state reconciliation; it does not close, settle, or refund any channel.
+
+### Production budget and route policy (supersedes top section)
+
+Canonical active systemd drop-ins are now `route.conf`, `fee-window.conf`, `zz-ignore-legacy-open-channels.conf`, and the existing memory override. Conflicting duplicate drop-ins have been backed up and renamed `.disabled-20261219T-revenue-fix` so systemd no longer loads them.
+
+- Maximum per-session escrow: 2 FLOP (direct, autopilot, and preflight caps aligned).
+- Daily spend ceiling: 5 FLOP.
+- Protected free-balance reserve: 3 FLOP.
+- Opening fee ceiling: 0.10 FLOP; fee multiplier ceiling: 10.
+- Expensive keepalive fee escalation disabled; no premium opening-fee bypass for faucet/refill activity.
+- Model scope: Qwen3-14B only, because it is the only model with ready endpoint ads in the latest snapshot.
+- Route scan: up to 120 candidates / 600 seconds. LongSession remains enabled (three independent work turns).
+- CLI pin: FLOP CLI 0.12.3 / SDK 0.17.2; systemd timeout remains 4 hours.
+
+### Live route qualification and current result
+
+- Read-only Qwen3-14B direct preflight checked 45 miners; **0 HARD routes** passed. Mailbox returned HTTP 200 / 1000 signed-offer rows; endpoint directory returned 445 ready ads. The candidate miners with positive finalized capacity were SOFT and correctly rejected.
+- The current market snapshot reports 62 ready endpoint ads for Qwen3-14B and zero for other models; reliability profiles unavailable in the scan. No other model had a ready endpoint route in that snapshot.
+- No inference/payment transaction was submitted during this rework. A paid session is still blocked pending a valid HARD route. The autopilot timer is intended to retry automatically on its normal cadence when new eligible offers arrive.
+- Latest stuck m48 channel remains Open/expired. Recovery quote around 1.35 FLOP exceeds its current allowed recovery cap (0.17 FLOP; 0.34 FLOP after expiry-age threshold). No timeout/refund transaction submitted; `recover-channel.mjs` unchanged, SHA-256 `d841c031aabcd3ee55c24916759afad4dbd6768ec0e95d4635cde89badd8a98d`.
+
+### Validation and publication
+
+- Full Node test suite: 123/123 pass in `/opt/flop-agent-gitwork` after the rework; production full suite is rerun before publication.
+- Core module `node --check`, `git diff --check`, and `systemd-analyze verify` pass. The only systemd warning is unrelated `/lib/systemd/system/snapd.service:23 Unknown key name 'RestartMode'`.
+- No unrelated services, nodes, bots or other project folders modified. `ownera-reef.service` and `nginx.service` remained active during validation.
+
+### Honest current status
+
+The program logic and spending limits are now safer and internally consistent. Local reconciliation can proceed, and the autopilot can monitor/recheck. **The agent has not yet demonstrated a new paid session** because no HARD-tier route appeared among the 45 live candidates. Do not mark the project as revenue-producing or count a voucher increase as cash income. The next valid milestone is a live HARD route followed by a finalized cooperative positive-miner-payment settlement and matching voucher delta.

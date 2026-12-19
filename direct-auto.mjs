@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isSettledComputeReport } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -108,8 +108,10 @@ function latestSuccessfulReport(afterMs) {
   for (const file of files) {
     try {
       const report = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const settlementTx = String(report.settlement?.txHash ?? '');
       if (Date.parse(report.completed_at ?? '') >= afterMs && report.channel_state === 'Closed' &&
-          report.settlement?.cooperative === true && Number(report.agent_voucher_delta_flop ?? 0) > 0) return { file, report };
+          isSettledComputeReport(report) && report.settlement_tx === settlementTx &&
+          Number(report.agent_voucher_delta_flop ?? 0) > 0) return { file, report };
     } catch { /* Ignore incomplete reports. */ }
   }
   return null;

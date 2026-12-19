@@ -158,3 +158,12 @@ This is a chain/runtime reward-rule change, not a routing or escrow failure. The
 - All five timers remain active: autopilot, monitor, watchdog, faucet and recover. The state gate prevents another paid run while this review is pending.
 - `recover-channel.mjs` and `flop-recover` remain untouched; refund cap remains 0.17 FLOP. No manual refund/recovery transaction was sent.
 - Do not resume 20-FLOP purchases solely on the assumption that the old +20 voucher issuance still applies. First establish the current runtime's voucher conversion and whether the resulting reward is worth the compute and opening-fee cost.
+
+
+### 2026-12-19 — Voucher formula and retroactive-recount clarification
+
+The Dec 9 FLOP rule is `Agent vouchers = min(channel escrow, verified aggregate G_n × fixed price)`, and the announced change applies retroactively. Runtime `specVersion=1014057` first applied at block `1497059`; the old +20 sessions at blocks `1479790` and `1479941` were under `1014049`, before that upgrade. Their historical `assets.Issued` events really did mint 20 each at the time, but that is not the post-upgrade earning rate. A public protocol issue reported on Dec 17 that the pre-upgrade displayed balance had not yet been recalculated on-chain, so the current displayed total may still mix the old issuance regime with new mints; do not treat it as final entitlement.
+
+At the post-upgrade agent rate of `2e-8` voucher units per G_n, this run's `17058 G_n` correctly produced `0.000341160000000001` vouchers. One voucher requires about 50,000,000 G_n; 20 require about 1,000,000,000 G_n. Larger escrow does not increase the mint once verified compute is below the escrow cap.
+
+Public issue `flop-labs/network#3904` reports that ordinary single-turn sessions mint very little (median 0.00124); its largest observed post-upgrade sample was 0.640821 vouchers for 102 turns / 32,041,067 G_n, and another Qwen3-14B sample with 17 turns reached 0.553428. The issue remains in triage with no maintainer guidance in the visible discussion. These are community observations, not a protocol guarantee. If voucher accumulation is pursued, the next engineering task is a bounded multi-turn, growing-context workflow with minimum justified escrow and reliable settlement—not increasing escrow on a one-turn request. No further paid session is authorized by this checkpoint while the reward economics are under review.

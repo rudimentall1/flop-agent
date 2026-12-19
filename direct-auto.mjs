@@ -10,10 +10,10 @@ const IGNORED_OPEN_CHANNELS = parseIgnoredOpenChannels(process.env.FLOP_IGNORE_O
 const MODELS = (process.env.FLOP_AUTO_MODELS ?? 'qwen/qwen3-4b,qwen/qwen3-1.7b').split(',').map(value => value.trim()).filter(Boolean);
 // Post-runtime-1014057 Agent Vouchers track verified aggregate G_n, not escrow size.
 // Escrow is only the spend ceiling; long-session metering must determine the useful session size.
-const ESCROW_CAP = parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '5');
+const ESCROW_CAP = parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '20');
 // `let`: raised to the keepalive caps for one run when the faucet needs a settled spend.
-let MAX_OPEN_FEE = parseFlopAmount(process.env.FLOP_MAX_OPEN_FEE ?? '0.09');
-let MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '1000000');
+let MAX_OPEN_FEE = parseFlopAmount(process.env.FLOP_MAX_OPEN_FEE ?? '1.5');
+let MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '150');
 // Faucet keepalive: the next refill requires a settled spend after the last grant. If none happened
 // within FLOP_KEEPALIVE_AFTER_HOURS, accept a pricier fee window once so the daily refill keeps flowing.
 // Disabled unless FLOP_KEEPALIVE_MAX_OPEN_FEE is set.
@@ -26,7 +26,7 @@ const WAIT_FOR_FEE_WINDOW = Number.isInteger(FEE_WINDOW_WAIT_SECONDS) && FEE_WIN
 // Keep a fixed operating float, while the rest of the free balance remains available
 // for verified inference. The cap is calculated from the live fee quote on every run.
 const RESERVE = parseFlopAmount(process.env.FLOP_AUTO_RESERVE ?? '3');
-const DAILY_CAP = parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '10.1');
+const DAILY_CAP = parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '40');
 // The chain SLA is block-based, not wall-clock based. During the 2026-12-18 incident
 // 3,596 SLA blocks took materially longer than the nominal 20-minute channel duration.
 // Keep the child alive long enough to execute the SDK's own on-chain timeout/refund path.

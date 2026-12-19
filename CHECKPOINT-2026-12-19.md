@@ -35,7 +35,7 @@
 Both channel-opening transactions paid an actual fee of 0.938426446695 FLOP each (1.876852893390 FLOP total).
 
 ## Spend guard / next run
-- Daily journal debit after the two attempts: 4.74 FLOP out of 5.00; only 0.26 FLOP remains, below the 0.45 FLOP minimum channel escrow. The next attempt should be blocked before opening a channel unless a verified refund is credited or the daily budget rolls over. Do not bypass this guard.
+- Gross journal debit is 4.74 FLOP, but SDK `walletBudgetDebit()` applies finalized evidence and currently reports a net debit of 4.29 FLOP; 0.71 FLOP remains under the 5.00 FLOP cap. One more route may proceed only if its exact signed minimum escrow is <=0.71 FLOP. A larger minimum must be blocked before opening. Do not raise the cap.
 - Current autopilot state: `blocked`, failure class `miner_queue_busy`; both failed miners are in `avoidMiners` for two hours.
 - The exact route-pinning patch is committed as `2175d4b` and pushed to GitHub main; production and worktree must remain byte-identical.
 - Both channels remain open/orphaned until timeout. Do not call manual refund. Existing recovery timer may act only when the fee is within the unchanged 0.17 FLOP cap.

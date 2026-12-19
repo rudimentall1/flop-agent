@@ -41,7 +41,11 @@ systemctl daemon-reload
 
 - `route.conf` sets `FLOP_CLI_DIR`, WS RPC, reliability score, model list, and the **only**
   fee caps (`FLOP_MAX_OPEN_FEE`, `FLOP_MAX_FEE_MULTIPLIER`). Remove or update it when the
-  chain runtime changes.
+  chain runtime changes. `FLOP_CLI_DIR` must stay a CLI **0.12.x** install (SDK >= 0.17):
+  `fee-window.conf` enables `FLOP_USE_LONG_SESSION=1`, and older CLIs lack
+  `computeChannel.LongSession`, which fails every paid run pre-submit.
+  `test/deploy-config.test.mjs` fails the build on CLI drift between `route.conf` and
+  `flop-recover.service`.
 - `fee-window.conf` enables block-by-block fee watching, faucet keepalive, spend caps and
   LongSession. It **must not** set fee caps: systemd loads drop-ins alphabetically, so
   `fee-window.conf` would silently override `route.conf` (2026-12-19 audit found this had

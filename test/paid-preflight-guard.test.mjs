@@ -14,17 +14,17 @@ test('allows miners without local cooperative history and applies balance, escro
   const dir = fixture();
   assert.equal(hasConfirmedCooperativeHistory(dir, 'm-good'), true);
   assert.equal(hasConfirmedCooperativeHistory(dir, 'unknown'), false);
-  const base = { miner: 'unknown', escrow: X(3), freeBalance: X(10), reservedBalance: X(1), openFee: X(1), feeMultiplierRaw: X(1000), reportDir: dir };
+  const base = { miner: 'unknown', escrow: X(3), freeBalance: X(10), reservedBalance: X(1), openFee: X(1), feeMultiplierRaw: X(100), reportDir: dir };
   const result = assertPaidPreflight(base);
   assert.equal(result.historyConfirmed, false);
   assert.equal(result.historyBypassed, true);
   assert.throws(() => assertPaidPreflight({ ...base, reservedBalance: X(0.9) }), /reserved balance/);
   assert.throws(() => assertPaidPreflight({ ...base, freeBalance: X(4) }), /protected .* buffer/);
-  assert.throws(() => assertPaidPreflight({ ...base, escrow: X(3.21) }), /one-test budget cap/);
+  assert.throws(() => assertPaidPreflight({ ...base, escrow: X(20.1) }), /one-test budget cap/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
-test('fee multiplier ceiling defaults high and remains configurable', () => {
-  assert.equal(paidGuardConfig({}).feeMultiplierMax, X(1000000));
+test('fee multiplier ceiling defaults to the production ceiling and remains configurable', () => {
+  assert.equal(paidGuardConfig({}).feeMultiplierMax, X(150));
   assert.equal(paidGuardConfig({ FLOP_MAX_FEE_MULTIPLIER: '2000000' }).feeMultiplierMax, X(2000000));
 });
 
@@ -42,8 +42,8 @@ test('live settlement fee estimator reports live source and falls back explicitl
   assert.equal(fallback.fee, X(2.15));
 });
 
-test('one-test escrow cap defaults to 3.2 FLOP and is configurable', () => {
-  assert.equal(paidGuardConfig({}).maxTestEscrow, X(3.2));
+test('one-test escrow cap defaults to 20 FLOP and is configurable', () => {
+  assert.equal(paidGuardConfig({}).maxTestEscrow, X(20));
   assert.equal(paidGuardConfig({ FLOP_MAX_TEST_ESCROW_FLOP: '0.5' }).maxTestEscrow, X(0.5));
 });
 

@@ -1000,5 +1000,3 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         state, ask, model, sdk, maxFeeMultiplierRaw: MAX_FEE_MULTIPLIER,
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]
-
-Note: you've used 83% of this month's Desktop Commander usage. Visit https://mcp.desktopcommander.app/ to learn more about usage and resets.

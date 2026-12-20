@@ -9,6 +9,7 @@ const DROPIN = join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-agent-autop
 const UNITS = join(HERE, '..', 'deploy', 'systemd', 'units');
 const DIRECT_AUTO = readFileSync(join(HERE, '..', 'direct-auto.mjs'), 'utf8');
 const DIRECT_TESTNET = readFileSync(join(HERE, '..', 'direct-testnet.mjs'), 'utf8');
+const PAID_GUARD = readFileSync(join(HERE, '..', 'paid-preflight-guard.mjs'), 'utf8');
 
 function readConf(name) {
   return readFileSync(join(DROPIN, name), 'utf8');
@@ -44,15 +45,15 @@ test('systemd TimeoutStartSec must exceed the direct-auto child timeout (2026-12
     `TimeoutStartSec ${systemdTimeout}s must exceed child timeout ${childTimeout}s by at least 5 min`);
 });
 
-test('fee caps live only in route.conf; fee-window.conf must not override them', () => {
+test('paid compute has no arbitrary fixed budget or fee caps', () => {
   const feeWindow = readConf('fee-window.conf');
-  for (const key of ['FLOP_MAX_OPEN_FEE', 'FLOP_MAX_FEE_MULTIPLIER']) {
-    assert.equal(envValue(feeWindow, key), null,
-      `fee-window.conf must not set ${key} (systemd drop-ins load alphabetically and would override route.conf)`);
-  }
   const route = readConf('route.conf');
-  assert.ok(envValue(route, 'FLOP_MAX_OPEN_FEE') !== null, 'route.conf sets FLOP_MAX_OPEN_FEE');
-  assert.ok(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER') !== null, 'route.conf sets FLOP_MAX_FEE_MULTIPLIER');
+  for (const key of ['FLOP_MAX_OPEN_FEE', 'FLOP_MAX_FEE_MULTIPLIER', 'FLOP_DAILY_CAP', 'FLOP_AUTO_MAX_ESCROW', 'FLOP_MAX_ESCROW', 'FLOP_MAX_TEST_ESCROW_FLOP', 'FLOP_AUTO_RESERVE']) {
+    assert.equal(envValue(feeWindow, key), null, `${key} must not impose a fixed paid-compute cap`);
+    assert.equal(envValue(route, key), null, `${key} must not impose a fixed paid-compute cap`);
+  }
+  assert.equal(envValue(feeWindow, 'FLOP_FEE_WINDOW_WAIT_SECONDS'), '0');
+  assert.equal(envValue(route, 'FLOP_MIN_RELIABILITY_SCORE'), '0');
 });
 
 test('expensive Faucet keepalive fee escalation is disabled for paid compute', () => {
@@ -62,23 +63,26 @@ test('expensive Faucet keepalive fee escalation is disabled for paid compute', (
   assert.equal(envValue(feeWindow, 'FLOP_KEEPALIVE_MAX_FEE_MULTIPLIER'), null);
 });
 
-test('daily spend and escrow caps remain a bounded pilot budget independent of Faucet grant ceiling', () => {
+test('autopilot uses wallet balance and signed-offer minimum instead of arbitrary daily/escrow caps', () => {
+  assert.match(DIRECT_AUTO, /const GENESIS = process.env.FLOP_TESTNET_GENESIS/);
   const feeWindow = readConf('fee-window.conf');
-  const dailyCap = Number(envValue(feeWindow, 'FLOP_DAILY_CAP'));
-  const escrowCap = Number(envValue(feeWindow, 'FLOP_AUTO_MAX_ESCROW'));
-  assert.ok(Number.isFinite(dailyCap) && dailyCap > 0 && dailyCap <= 40,
-    `FLOP_DAILY_CAP ${dailyCap} must remain at or below the 40 FLOP LongSession daily ceiling`);
-  assert.ok(Number.isFinite(escrowCap) && escrowCap > 0 && escrowCap <= 20,
-    `FLOP_AUTO_MAX_ESCROW ${escrowCap} must remain at or below the 20 FLOP per-session ceiling`);
-  assert.ok(escrowCap <= dailyCap, 'one session escrow cap fits inside the daily pilot budget');
-  assert.equal(envValue(feeWindow, 'FLOP_AUTO_RESERVE'), '3', 'protected 3 FLOP operating reserve remains enabled');
+  const route = readConf('route.conf');
+  assert.equal(envValue(feeWindow, 'FLOP_DAILY_CAP'), null);
+  assert.equal(envValue(feeWindow, 'FLOP_AUTO_MAX_ESCROW'), null);
+  assert.equal(envValue(feeWindow, 'FLOP_AUTO_RESERVE'), null);
+  assert.match(DIRECT_AUTO, /FLOP_AUTO_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
+  assert.match(DIRECT_AUTO, /const RESERVE = parseFlopAmount\(process\.env\.FLOP_AUTO_RESERVE \?\? '0'\)/);
+  assert.match(DIRECT_AUTO, /const escrow = minimumEscrow/);
+  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-4b,qwen/qwen3-1.7b,qwen/qwen3-14b');
 });
 
-test('opening fee limits stay economical relative to a low-escrow pilot session', () => {
+test('opening fee and multiplier are bounded by actual free balance, not fixed 1.5 FLOP or 150x caps', () => {
   const route = readConf('route.conf');
-  assert.ok(Number(envValue(route, 'FLOP_MAX_OPEN_FEE')) <= 1.5);
-  assert.ok(Number(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER')) <= 150);
-  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
+  assert.equal(envValue(route, 'FLOP_MAX_OPEN_FEE'), null);
+  assert.equal(envValue(route, 'FLOP_MAX_FEE_MULTIPLIER'), null);
+  assert.match(DIRECT_TESTNET, /FLOP_MAX_FEE_MULTIPLIER \?\? '340282366920938463463\.374607431768211455'/);
+  assert.match(PAID_GUARD, /FLOP_MIN_FREE_BUFFER_FLOP \?\? '0'/);
+  assert.match(PAID_GUARD, /remaining free balance .* settlement fee reserve/);
 });
 
 // SDK >= 0.17 (first line exposing computeChannel.LongSession) ships in CLI >= 0.12.x.
@@ -99,15 +103,20 @@ test('direct-auto allows the full configured route-search budget plus startup ma
 
 test('autopilot runs the bounded 17-turn growing-context LongSession and keeps miner failover enabled', () => {
   const feeWindow = readConf('fee-window.conf');
+  const route = readConf('route.conf');
   assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '17');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TOKENS'), '512');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '60');
+  assert.equal(envValue(feeWindow, 'FLOP_FEE_WINDOW_WAIT_SECONDS'), '0');
+  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-4b,qwen/qwen3-1.7b,qwen/qwen3-14b');
+  assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
   assert.ok(17 * 60 <= 1020, 'signed offer window covers all 17 turns at the configured 60-second timeout');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS > 1020/);
-  assert.match(DIRECT_TESTNET, /FLOP_USE_LONG_SESSION === '1' \? 1020 : MAX_DURATION_SECONDS/);
-  assert.match(DIRECT_TESTNET, /FLOP_USE_LONG_SESSION === '1' \? 1020 : MAX_DURATION_SECONDS/,
-    'preflight requires a 1020-second signed-offer window for the 17-turn execution budget');
+  assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
+  assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);
+  assert.match(DIRECT_TESTNET, /maxTurns: state.effectiveMaxTurns \?\? LONG_SESSION_MAX_TURNS/);
+  assert.match(DIRECT_TESTNET, /Require the protocol's minimum usable workflow, then adapt execution up to the miner's signed turn\/duration limit/);
   assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
     'SDK offer filtering must use the same LongSession minimum duration');
   assert.match(DIRECT_TESTNET, /new URL\('\/api\/endpoint-ads', ENDPOINT_DIRECTORY\)/,
@@ -144,12 +153,10 @@ test('every unit and drop-in pins the same FLOP_CLI_DIR as route.conf (no cross-
     'recovery must run the same CLI as the autopilot or escrow refunds fail on live runtimes');
 });
 
-test('paid preflight test escrow cap matches the direct and autopilot session caps', () => {
-  const feeWindow = readConf('fee-window.conf');
-  const testEscrow = Number(envValue(feeWindow, 'FLOP_MAX_TEST_ESCROW_FLOP'));
-  const directEscrow = Number(envValue(feeWindow, 'FLOP_MAX_ESCROW'));
-  const autoEscrow = Number(envValue(feeWindow, 'FLOP_AUTO_MAX_ESCROW'));
-  assert.ok(Number.isFinite(testEscrow) && testEscrow > 0, 'FLOP_MAX_TEST_ESCROW_FLOP must be configured');
-  assert.equal(testEscrow, directEscrow, 'one-test paid preflight cap must match the direct escrow cap');
-  assert.equal(testEscrow, autoEscrow, 'one-test paid preflight cap must match the autopilot escrow cap');
+test('paid preflight escrow ceiling uses the protocol balance type, not a 20-FLOP pilot cap', () => {
+  assert.match(DIRECT_TESTNET, /FLOP_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
+  assert.match(DIRECT_AUTO, /FLOP_AUTO_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
+  assert.match(PAID_GUARD, /FLOP_MAX_TEST_ESCROW_FLOP \?\? '340282366920938463463\.374607431768211455'/);
 });
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

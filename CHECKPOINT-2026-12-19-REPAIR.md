@@ -313,3 +313,15 @@ Recovery mode now passes the exact orphan channel ID to `direct-ask`, preserves 
 Final validation for the Dec 20 recovery hardening: the live read-only orphan-candidate check returned `candidate: true` for channel `0x3a6a10747db878a99107bb426990d41b9b651c8a005d59ee9dfa072e53e75f7e`; chain escrow and journal escrow both equal 0.46 FLOP, the only journal entry is a finalized successful `open`, there are 0 request records, and channel state remains Open. The expected-channel fail-closed guard is covered by regression tests. Full production suite now passes **147/147**.
 
 No new channel has been opened and no inference spend or Agent Voucher delta has been confirmed in this recovery attempt. The next autopilot invocation must first find the exact same miner/endpoint, then reattach the existing channel. If either preflight or adoption cannot verify it, the expected-channel guard prevents a second channel from being opened.
+
+
+### 2026-12-20 — Separate LongSession work window from signed-offer lock ceiling
+
+The recovery-pinned preflight reached the exact previous miner and endpoint, but that miner's signed offer advertised `maxDuration=3600` blocks. The preflight correctly rejected it because one constant was being used for both the desired work window and the maximum permitted signed-offer duration (1800).
+
+Separated the two bounds:
+- Active LongSession work window: **1800 seconds** (`windowSeconds` / `windowBlocks`).
+- Maximum signed-offer/channel lock ceiling: **3600 seconds** (`maxLockSeconds` / `maxLockBlocks`).
+- Minimum offer window for the 17 × 60-second run remains **1020 seconds**.
+
+This accepts the currently advertised 3600-block offer while the agent still targets a bounded 1800-second work window; the SDK and runner continue to require sufficient remaining time and enforce the max lock ceiling. No daily budget, escrow ceiling, fee cap, recovery script, or timer was changed.

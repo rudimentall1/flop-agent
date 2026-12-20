@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -89,7 +89,8 @@ test('acquires the payer spend-journal lock before reading state or budget debit
 
 
 test('bare open is accepted only when pinned to the preflight-signed miner, model and enclave within the lock window', () => {
-  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 1800);
+  assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
+  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
   const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
   const modelHash = bytes(1), measuredRoot = bytes(2), decodePolicyHash = bytes(3), enclaveKey = bytes(4), agentKey = bytes(5);
   const miner = '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC';
@@ -205,10 +206,11 @@ test('multi-turn workflow rejects missing or empty prior assistant results inste
 });
 
 
-test('17-turn plan respects the 1800-second channel lock and 1020-second signed offer window', () => {
+test('17-turn plan respects the 1800-second work window and 3600-second signed offer ceiling', () => {
   assert.equal(LONG_SESSION_TARGET_TURNS, 17);
   assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 60);
-  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 1800);
+  assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
+  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
   assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 1020);
   assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 60 });
   assert.throws(() => validateLongSessionPlan({ maxTurns: 18 }), /between 3 and 17/);
@@ -447,4 +449,20 @@ test('recovery mode refuses to open a second channel when the expected orphan is
   assert.equal(assertExpectedOrphanChannel(null, ''), true);
   assert.throws(() => assertExpectedOrphanChannel(null, id), /refusing to open another channel/);
   assert.throws(() => assertExpectedOrphanChannel({ channelId: `0x${'cd'.repeat(32)}` }, id), /refusing to open another channel/);
+});
+
+
+test('keeps an 1800-second work window while accepting signed offers up to the 3600-second lock ceiling', () => {
+  assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
+  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
+  const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
+  const minerBytes = bytes(6), modelHash = bytes(1), enclaveKey = bytes(4);
+  const state = { miner: '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC', pair: { publicKey: minerBytes },
+    identity: { modelHash, measuredRoot: bytes(2), decodePolicyHash: bytes(3), precision: 16 },
+    selectedOffer: { offer: { enclaveKey } },
+    report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { enclave_matches_v2_proof: true } } };
+  const signedOffer = { offer: { miner: minerBytes, modelHash, precision: 16, enclaveKey, maxTurns: 17,
+    maxDuration: 3600n, expiry: 5000n, minEscrow: 10n, nonce: 901n } };
+  assert.equal(prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock: 900n, nonceUsed: false,
+    blockMs: 1000n, minWindowSeconds: 1020, maxLockSeconds: LONG_SESSION_MAX_LOCK_SECONDS, maxEscrow: 100n, minTurns: 17 }), true);
 });

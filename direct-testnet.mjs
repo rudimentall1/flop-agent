@@ -65,7 +65,7 @@ if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 
   throw new Error('LongSession plan must use 3-17 turns, 64-1024 tokens per turn, 15-60s timeout, and <=1020s total turn budget');
 }
 const MAX_DURATION_SECONDS = 1200;
-const LONG_SESSION_MAX_LOCK_SECONDS = 1800;
+const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
 // When > 0, direct-ask keeps the verified route and watches every block for a fee
 // window (projected opening fee <= --max-open-fee) instead of failing immediately.
 const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS ?? '0');

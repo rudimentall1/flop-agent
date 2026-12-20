@@ -107,13 +107,13 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS > 1020/);
   assert.match(DIRECT_TESTNET, /FLOP_USE_LONG_SESSION === '1' \? 1020 : MAX_DURATION_SECONDS/);
   assert.match(DIRECT_TESTNET, /FLOP_USE_LONG_SESSION === '1' \? 1020 : MAX_DURATION_SECONDS/,
-    'preflight requires a 900-second offer window for the 17-turn execution budget');
+    'preflight requires a 1020-second signed-offer window for the 17-turn execution budget');
   assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
     'SDK offer filtering must use the same LongSession minimum duration');
-  assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_SECONDS = 1800/ ,
-    'LongSession channel lock matches the 1800-second signed offer window ceiling');
+  assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_SECONDS = 3600/ ,
+    'LongSession accepts the currently advertised 3600-block signed offer ceiling');
   assert.match(DIRECT_TESTNET, /offer\.maxDuration <= maxLongSessionDurationBlocks/,
-    'preflight must reject signed offers longer than the 1200-second channel lock');
+    'preflight must reject signed offers longer than the 3600-second maximum lock');
   assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY: recoveryRoute \? '1' : '0'/,
     'preflight miner is preferred but other verified miners must remain eligible');
 });

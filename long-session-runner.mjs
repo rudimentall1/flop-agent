@@ -21,7 +21,8 @@ const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd
 const VOUCHER_ASSET = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 
-export const LONG_SESSION_MAX_LOCK_SECONDS = 1800;
+export const LONG_SESSION_WINDOW_SECONDS = 1800;
+export const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
 export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 1020;
 export const LONG_SESSION_TARGET_TURNS = 17;
 export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 60;
@@ -700,7 +701,7 @@ export async function runLongSessionTask({
 
   const openOptions = {
     api, submitter, journal, miner: state.miner, endpoint: state.endpoint, indexerUrl: state.indexerUrl,
-    fetchImpl: trackedFetch, modelIdentity, windowSeconds: LONG_SESSION_MAX_LOCK_SECONDS, minOfferWindowSeconds: LONG_SESSION_MIN_OFFER_WINDOW_SECONDS,
+    fetchImpl: trackedFetch, modelIdentity, windowSeconds: LONG_SESSION_WINDOW_SECONDS, minOfferWindowSeconds: LONG_SESSION_MIN_OFFER_WINDOW_SECONDS,
     maxLockSeconds: LONG_SESSION_MAX_LOCK_SECONDS, maxChannelPlanck: ask.escrow, minChannelPlanck,
     enclaveKey: state.selectedOffer?.offer?.enclaveKey,
     topUpPlanck: 'required', budgetPlanck, maxFeeMultiplierRaw, maxTurns,

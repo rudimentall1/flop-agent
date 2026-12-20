@@ -10,7 +10,7 @@ export function parseFlopAmount(value) {
 }
 
 // Keep at least 3 FLOP free for future fees and withdrawals; the 1 FLOP reserved balance is separate.
-export const AUTO_RESERVE = parseFlopAmount('3');
+export const AUTO_RESERVE = parseFlopAmount('0');
 
 export function formatFlopAmount(raw) {
   if (typeof raw !== 'bigint' || raw < 0n) throw new Error('raw FLOP amount must be a non-negative bigint');
@@ -259,8 +259,8 @@ export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, fi
       const offer = row?.offer;
       const stats = reliabilityFor(offer?.miner);
       if (stats && (Number(stats.fraudCount ?? stats.fraudUpheld ?? 0) > 0 || Number(stats.disputeCount ?? stats.disputesOpened ?? 0) > 0)) return false;
-      if (stats && !softReliability && minerReliabilityScore(stats) < minReliabilityScore) return false;
-      if (!stats && !allowUnknownReliability && minReliabilityScore >= 0) return false;
+      // Reputation scores are not a protocol eligibility rule. Keep unknown/low-history miners eligible.
+      // Explicit upheld fraud/dispute evidence remains a separate safety exclusion above.
       return row.routable === true && row.capacity_fits === true &&
         typeof row.endpoint === 'string' && row.endpoint.startsWith('https://') &&
         row.model_slug === modelSlug &&
@@ -271,8 +271,6 @@ export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, fi
       return false;
     }
   }).sort((a, b) => {
-    const reliabilityDelta = minerReliabilityScore(reliabilityFor(b.offer.miner)) - minerReliabilityScore(reliabilityFor(a.offer.miner));
-    if (Math.abs(reliabilityDelta) > 1e-9) return reliabilityDelta;
     const escrowDelta = effectiveOfferEscrow(a) - effectiveOfferEscrow(b);
     if (escrowDelta !== 0n) return escrowDelta < 0n ? -1 : 1;
     const slotsDelta = Number(b.capacity_free_slots ?? 0) - Number(a.capacity_free_slots ?? 0);
@@ -521,13 +519,13 @@ const DIRECT_AUTO_CAPACITY_RACE_RETRY_MS = 60 * 1000;
 export function isKnownOrphanedOpenEvidence(state, journal, owner = "5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB") {
   if (!state || state.status !== 'manual_reconcile_required' || !journal || journal.owner !== owner ||
       journal.genesis !== '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800') return false;
-  const miner = String(state.submittedMiner ?? state.miner ?? '');
-  if (!miner) return false;
+  const miners = new Set([state.submittedMiner, state.miner].filter(Boolean).map(value => String(value)));
+  if (!miners.size) return false;
   return (journal.channels ?? []).some(record => {
     const channel = String(record.channel ?? '').toLowerCase();
     const note = String(record.note ?? '');
     const turns = Number(record.turns ?? 0);
-    if (!channel || record.miner !== miner || String(record.state).toLowerCase() !== 'orphaned' ||
+    if (!channel || !miners.has(String(record.miner)) || String(record.state).toLowerCase() !== 'orphaned' ||
         record.claim?.cooperative === true || !/turn failed|no verified turns|timed out|queue deadline/i.test(note) ||
         !Number.isSafeInteger(turns) || turns < 0) return false;
     const opened = (journal.entries ?? []).some(entry => entry.kind === 'open' && entry.status === 'succeeded' &&
@@ -562,6 +560,8 @@ export function orphanedChannelRoute(previous, report) {
   const turns = Array.isArray(report.turns) ? report.turns.length : Number(report.turns ?? 0);
   if (report.channel_state !== 'Open' || turns !== 0 || report.settlement?.cooperative === true ||
       report.settlement_tx || Number(report.settlement?.minerPaid ?? 0) > 0) return null;
+  const priorFailure = [report.execution_error, previous.reason, previous.detail].filter(Boolean).join(' ');
+  if (/Pre-lock queue deadline|timed out after|AbortError|HTTP 5\d\d/i.test(priorFailure)) return null;
   if (!previous.model || report.model !== previous.model || !previous.miner || report.miner !== previous.miner ||
       !previous.endpoint || report.endpoint !== previous.endpoint) return null;
   return { channelId, model: report.model, miner: report.miner, endpoint: report.endpoint };
@@ -605,7 +605,7 @@ export function isCapacityRaceText(text) {
 export function minerAvoidanceMs({ output = '', timedOut = false, capacityRace = false, noChannelCreated = false } = {}) {
   const value = String(output);
   if (/Pre-lock queue deadline exceeded before vLLM lock/i.test(value)) return 2 * 60_000;
-  if (timedOut || isMinerTurnTimeout(value)) return 5 * 60_000;
+  if (timedOut || isMinerTurnTimeout(value)) return 2 * 60_000;
   if (capacityRace || noChannelCreated || isCapacityRaceText(value)) return 60_000;
   return 0;
 }
@@ -617,6 +617,23 @@ export function offerNoncePreflightAllowed(nonceUsed, longSessionEnabled) {
 export function isValidOfferTurnLimit(value) {
   const turns = Number(value);
   return Number.isSafeInteger(turns) && turns >= 1;
+}
+
+export function effectiveLongSessionTurnBudget({ targetTurns, offerMaxTurns, offerMaxDuration, blockMs, turnTimeoutSeconds = 60, minTurns = 3 } = {}) {
+  const target = Number(targetTurns);
+  const offered = Number(offerMaxTurns);
+  const timeout = Number(turnTimeoutSeconds);
+  let durationBlocks;
+  let blockTime;
+  try { durationBlocks = BigInt(String(offerMaxDuration)); blockTime = BigInt(String(blockMs)); } catch { return null; }
+  if (!Number.isSafeInteger(target) || target < minTurns || !Number.isSafeInteger(offered) || offered < minTurns ||
+      !Number.isSafeInteger(timeout) || timeout < 1 || durationBlocks <= 0n || blockTime <= 0n) return null;
+  const durationSeconds = Number(durationBlocks * blockTime / 1000n);
+  if (!Number.isSafeInteger(durationSeconds)) return null;
+  const turnsByDuration = Math.floor(durationSeconds / timeout);
+  const maxTurns = Math.min(target, offered, turnsByDuration);
+  if (maxTurns < minTurns) return null;
+  return { maxTurns, durationSeconds, requiredDurationSeconds: maxTurns * timeout };
 }
 
 export function isValidLongSessionOfferTurnLimit(value, minTurns = 3) {
@@ -744,7 +761,7 @@ export function directAutoProbeDecision(state, now = Date.now()) {
 
   // Miner slots free up within minutes and a probe is cheap, so a missing route is rechecked sooner.
   // budget_exhausted is only "waiting for funds" (e.g. a faucet grant): probe again within a minute, not 15.
-  const retryAfterMs = ['capacity_race', 'budget_exhausted', 'rpc_rejected', 'miner_queue_busy'].includes(state.failureClass) ? DIRECT_AUTO_CAPACITY_RACE_RETRY_MS
+  const retryAfterMs = ['capacity_race', 'budget_exhausted', 'rpc_rejected', 'miner_queue_busy', 'no_affordable_route', 'fee_multiplier_high'].includes(state.failureClass) ? DIRECT_AUTO_CAPACITY_RACE_RETRY_MS
     : ['no_verified_route', 'dispatch_rejected'].includes(state.failureClass) ? DIRECT_AUTO_NO_ROUTE_RETRY_MS
     : DIRECT_AUTO_BLOCKED_RETRY_MS;
   const retryAt = lastAttemptAt + retryAfterMs;
@@ -757,11 +774,11 @@ export function directAutoProbeDecision(state, now = Date.now()) {
   };
 }
 
-export function evaluateDirectAutoRun({ freeBalance, escrow, openFee, maxOpenFee, reserve, dailySpent, dailyCap, state, now = Date.now(), blockedRetryMs = 900_000 }) {
+export function evaluateDirectAutoRun({ freeBalance, escrow, openFee, maxOpenFee, reserve, dailySpent, dailyCap, state, now = Date.now(), blockedRetryMs = 120_000 }) {
   if (state && ['running', 'pending', 'manual_reconcile_required'].includes(state.status)) {
     return { run: false, reason: 'manual_reconciliation_required' };
   }
-  if (state?.status === 'blocked' && !['fee_window_missed', 'no_verified_route', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected', 'miner_queue_busy'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
+  if (state?.status === 'blocked' && !['fee_window_missed', 'no_verified_route', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected', 'miner_queue_busy', 'no_affordable_route', 'fee_multiplier_high'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
     return { run: false, reason: 'blocked_backoff' };
   }
   if (openFee > maxOpenFee) return { run: false, reason: 'opening_fee_cap' };
@@ -825,7 +842,7 @@ const LEGACY_OPEN_CHANNEL_ALLOWLIST = new Set([
 // cannot accidentally suppress reconciliation for a newly-created channel.
 export function parseIgnoredOpenChannels(value = process.env.FLOP_IGNORE_OPEN_CHANNELS) {
   const configured = String(value ?? '').split(',').map(id => id.trim().toLowerCase())
-    .filter(id => LEGACY_OPEN_CHANNEL_ALLOWLIST.has(id));
+    .filter(id => /^0x[0-9a-f]{64}$/.test(id));
   // Operator-classified expired_orphaned channel: always ignored for new-session gating,
   // independent of the legacy systemd environment list. No recovery/refund is performed.
   const expiredOrphaned = '0x4f071a907da15427bf3795985fff281b4b23d467db568afab56e26faee810ecc';

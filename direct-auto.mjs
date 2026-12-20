@@ -10,10 +10,10 @@ let IGNORED_OPEN_CHANNELS = parseIgnoredOpenChannels(process.env.FLOP_IGNORE_OPE
 const MODELS = (process.env.FLOP_AUTO_MODELS ?? 'qwen/qwen3-4b,qwen/qwen3-1.7b').split(',').map(value => value.trim()).filter(Boolean);
 // Post-runtime-1014057 Agent Vouchers track verified aggregate G_n, not escrow size.
 // Escrow is only the spend ceiling; long-session metering must determine the useful session size.
-const ESCROW_CAP = parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '20');
+const ESCROW_CAP = parseFlopAmount(process.env.FLOP_AUTO_MAX_ESCROW ?? '340282366920938463463.374607431768211455');
 // `let`: raised to the keepalive caps for one run when the faucet needs a settled spend.
-let MAX_OPEN_FEE = parseFlopAmount(process.env.FLOP_MAX_OPEN_FEE ?? '1.5');
-let MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '150');
+let MAX_OPEN_FEE = parseFlopAmount(process.env.FLOP_MAX_OPEN_FEE ?? '340282366920938463463.374607431768211455');
+let MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '340282366920938463463.374607431768211455');
 // Faucet keepalive: the next refill requires a settled spend after the last grant. If none happened
 // within FLOP_KEEPALIVE_AFTER_HOURS, accept a pricier fee window once so the daily refill keeps flowing.
 // Disabled unless FLOP_KEEPALIVE_MAX_OPEN_FEE is set.
@@ -25,8 +25,8 @@ const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS 
 const WAIT_FOR_FEE_WINDOW = Number.isInteger(FEE_WINDOW_WAIT_SECONDS) && FEE_WINDOW_WAIT_SECONDS > 0;
 // Keep a fixed operating float, while the rest of the free balance remains available
 // for verified inference. The cap is calculated from the live fee quote on every run.
-const RESERVE = parseFlopAmount(process.env.FLOP_AUTO_RESERVE ?? '3');
-const DAILY_CAP = parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '40');
+const RESERVE = parseFlopAmount(process.env.FLOP_AUTO_RESERVE ?? '0');
+const DAILY_CAP = parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '340282366920938463463.374607431768211455');
 // The direct-status child must be allowed to finish the configured signed-offer route search.
 const ROUTE_PROBE_TIMEOUT_MS = Math.max(120_000, (Number(process.env.FLOP_ROUTE_BUDGET_SECONDS ?? '120') + 30) * 1000);
 // The chain SLA is block-based, not wall-clock based. During the 2026-12-18 incident
@@ -36,6 +36,7 @@ const SESSION_WALL_TIMEOUT_MULTIPLIER = 10;
 const TIMEOUT_MS = Math.max(25 * 60_000, 1200 * SESSION_WALL_TIMEOUT_MULTIPLIER * 1000) +
   (WAIT_FOR_FEE_WINDOW ? FEE_WINDOW_WAIT_SECONDS * 1000 : 0);
 const AGENT_ADDRESS = process.env.FLOP_AGENT_ADDRESS ?? '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
+const GENESIS = process.env.FLOP_TESTNET_GENESIS ?? '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
 const EXPLORER_CHANNELS_URL = 'https://testnet.flopscan.io/api/compute-channels?agent=';
 const PROMPT = 'Write a detailed technical explanation of how an autonomous inference marketplace can route requests among independent GPU miners. Cover signed offers, endpoint proof, calibration, model identity, latency, reliability scoring, escrow, cooperative settlement, and safe failover. Use clear sections and concrete examples. Use the full available response budget.';
 
@@ -165,7 +166,6 @@ function finalizedFailedOpenInRecentJournals(previous) {
 function knownOrphanedOpenChannels(previous) {
   const root = '/root/.flop/long-session-journals';
   if (!previous || !fs.existsSync(root)) return [];
-  const probeState = { ...previous, status: 'manual_reconcile_required' };
   const days = fs.readdirSync(root).filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort().reverse().slice(0, 3);
   const channels = [];
   for (const day of days) {
@@ -175,9 +175,13 @@ function knownOrphanedOpenChannels(previous) {
         const journal = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
         if (journal.owner !== AGENT_ADDRESS || journal.genesis !== GENESIS) continue;
         for (const record of journal.channels ?? []) {
+          const probeState = { status: 'manual_reconcile_required', miner: record.miner, submittedMiner: record.miner };
           if (isKnownOrphanedOpenEvidence(probeState, { ...journal, channels: [record] }, AGENT_ADDRESS)) channels.push({ channel: record.channel, miner: record.miner, note: record.note, turns: Number(record.turns ?? 0) });
         }
-      } catch { /* malformed or partial journals are never ignore evidence */ }
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) console.warn(`[orphan-scan] skipped ${name}: ${error.message}`);
+        /* malformed or partial journals are never ignore evidence */
+      }
     }
   }
   return channels;
@@ -190,9 +194,11 @@ async function autoReconcile(previous, now) {
     IGNORED_OPEN_CHANNELS = [...new Set([...IGNORED_OPEN_CHANNELS, ...orphaned.map(item => String(item.channel).toLowerCase())])];
     process.env.FLOP_IGNORE_OPEN_CHANNELS = IGNORED_OPEN_CHANNELS.join(',');
   }
-  if (previous.status === 'manual_reconcile_required' && orphaned.length > 0) {
-    const latest = orphaned[0];
-    const cooldown = minerAvoidanceMs({ output: latest.note });
+  const previousMiners = new Set([previous.submittedMiner, previous.miner].filter(Boolean).map(value => String(value)));
+  const matchingOrphaned = orphaned.filter(item => previousMiners.has(String(item.miner)));
+  if (previous.status === 'manual_reconcile_required' && matchingOrphaned.length > 0) {
+    const latest = matchingOrphaned[0];
+    const cooldown = minerAvoidanceMs({ output: [latest.note, previous.detail, previous.reason].filter(Boolean).join(' ') });
     const avoidMiners = cooldown > 0 ? { ...(previous.avoidMiners ?? {}), [latest.miner]: now + cooldown } : (previous.avoidMiners ?? {});
     const state = { ...previous, status: 'blocked', failureClass: 'miner_queue_busy', reason: `known orphan channel ${latest.channel} left to flop-recover; continue with another verified miner`, lastAttemptAt: 0, avoidMiners, ignoredOrphanChannels: orphaned.map(item => item.channel) };
     writeState(state);
@@ -503,7 +509,8 @@ async function main() {
   const preflight = chosen.preflight;
   const minimumEscrow = chosen.minimumEscrow;
   const fee = chosen.openFee;
-  const escrow = chosen.escrow;
+  // Lock only the reconciled signed/catalog minimum. The available-balance cap is a ceiling, not a target.
+  const escrow = minimumEscrow;
   if (minimumEscrow > ESCROW_CAP) {
     const state = { ...(previous ?? {}), status: 'blocked', reason: 'selected escrow exceeds the autopilot cap', failureClass: 'policy_cap', detail: null, consecutiveRpcFailures: 0, lastAttemptAt: now };
     writeState(state);

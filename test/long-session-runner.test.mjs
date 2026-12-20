@@ -577,6 +577,32 @@ test('initial LongSession.open retries only after a fresh nonce and conclusive f
   assert.equal(result.attempts, 2);
   assert.equal(refreshes, 1);
 
+  const noOfferJournal = makeJournal();
+  let noOfferOpens = 0;
+  const noOfferRetry = await openWithOfferNonceRetry({
+    open: async () => { noOfferOpens += 1; if (noOfferOpens === 1) throw new Error('runtime has no unconsented open constants to price a bare open'); return 'opened-after-refresh'; },
+    refreshOffers: async () => [], journal: noOfferJournal, api: {}, maxRetries: 2,
+  });
+  assert.equal(noOfferRetry.session, 'opened-after-refresh');
+  assert.equal(noOfferRetry.attempts, 2);
+
+  const dispatchJournal = makeJournal();
+  let dispatchOpens = 0;
+  const dispatchRetry = await openWithOfferNonceRetry({
+    open: async () => {
+      dispatchOpens += 1;
+      if (dispatchOpens === 1) {
+        dispatchJournal.stateData.entries.push({ kind: 'open', status: 'failed', channel: '0x' + 'ab'.repeat(32), txHash: '0x' + 'cd'.repeat(32), reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true } });
+        throw new Error('OfferNonceUsed');
+      }
+      return 'opened-after-finalized-failure';
+    },
+    refreshOffers: async () => [{ offer: { nonce: '4' } }],
+    journal: dispatchJournal, api: { query: { computeChannel: { channels: async () => ({ isSome: false }) } } },
+  });
+  assert.equal(dispatchRetry.session, 'opened-after-finalized-failure');
+  assert.equal(dispatchRetry.attempts, 2);
+
   const noEvidenceJournal = makeJournal();
   await assert.rejects(() => openWithOfferNonceRetry({
     open: async () => { throw new Error('OfferNonceUsed'); },
@@ -588,7 +614,7 @@ test('initial LongSession.open retries only after a fresh nonce and conclusive f
   await assert.rejects(() => openWithOfferNonceRetry({
     open: async () => { throw new Error('PRE_SUBMIT: miner-signed offer nonce was already used on-chain'); },
     refreshOffers: async () => [], journal: noFreshJournal, api: {},
-  }), /no fresh unused signed offer/);
+  }), /fresh signed-offer retry limit 3 reached/);
 });
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

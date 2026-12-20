@@ -101,7 +101,7 @@ test('bare open is accepted only when pinned to the preflight-signed miner, mode
     report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { nonce: '777', enclave_matches_v2_proof: true } },
   };
   const args = [miner, modelHash, measuredRoot, decodePolicyHash, 16, enclaveKey, agentKey,
-    { max_turns: 3, max_duration: 900n, reattest_every: 1 }, 410000000000000000n, 123456n, 'Standard'];
+    { max_turns: 3, max_duration: 1020n, reattest_every: 1 }, 410000000000000000n, 123456n, 'Standard'];
   const accepted = assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
   assert.equal(accepted.escrow, 410000000000000000n);
   assert.equal(accepted.signedMinEscrow, 400000000000000000n);
@@ -205,15 +205,15 @@ test('multi-turn workflow rejects missing or empty prior assistant results inste
 });
 
 
-test('17-turn plan respects the 1800-second channel lock and 900-second minimum offer window', () => {
+test('17-turn plan respects the 1800-second channel lock and 1020-second signed offer window', () => {
   assert.equal(LONG_SESSION_TARGET_TURNS, 17);
-  assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 90);
+  assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 60);
   assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 1800);
-  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 900);
-  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 90 });
+  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 1020);
+  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 60 });
   assert.throws(() => validateLongSessionPlan({ maxTurns: 18 }), /between 3 and 17/);
-  assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 90 }).turnTimeoutSeconds, 90);
-  assert.throws(() => validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 91 }), /1530 seconds/);
+  assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 60 }).turnTimeoutSeconds, 60);
+  assert.throws(() => validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 61 }), /1020 seconds/);
 });
 
 

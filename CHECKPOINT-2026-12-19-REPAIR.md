@@ -268,3 +268,20 @@ Read-only production check found the 0.46-FLOP channel is the only currently jou
 Validation after these changes: **144/144 tests passed**, including strict candidate selection, reconstruction of a live LongSession from an existing open channel, and normalization of the on-chain `BF16` precision enum to registry precision code `2`. `recover-channel.mjs` remains untouched; refund cap remains 0.17 FLOP. No inference has yet been completed on the 0.46-FLOP channel; reattachment and the 90-second window must still be exercised by the next run.
 
 The channel's storage precision is encoded as `BF16`, while the finalized model registry/offer uses precision code `2`; the reattachment guard normalizes this representation before comparing it. This prevents a false mismatch during adoption.
+
+
+### 2026-12-20 — Fix the second stale LongSession timeout validator
+
+The 90-second setup timeout change from Dec 19 was incomplete: `direct-testnet.mjs` still had an independent startup guard hard-coded to 15–60 seconds and a 780-second total plan budget. This is the exact source of the Dec 20 `no configured model returned a verified direct Testnet route` failure. The runner's own validator had already been changed, so the two guards disagreed.
+
+Corrected the policy coherently rather than leaving a 90-second timeout that could not fit the signed offer duration:
+
+- Per-turn timeout: **60 seconds** (the maximum accepted by the direct preflight and SDK policy).
+- 17-turn execution budget: **1020 seconds**.
+- Signed-offer minimum duration in preflight and reattachment checks: **1020 seconds**, within the existing 1200-second offer ceiling and 1800-second channel lock.
+- Direct preflight and LongSession runner now share the same 60-second timeout and 1020-second budget; systemd drop-in and code defaults agree.
+- Tests explicitly assert the preflight validator, signed-offer window, runner default and systemd value.
+
+Validation: **144/144 tests passed** after this correction. A read-only `direct-status qwen/qwen3-14b` probe was started to confirm a route can now pass preflight; it does not submit a channel-opening transaction. Do not start a second autopilot while that probe is running.
+
+Important: the existing 0.46-FLOP channel is still open with zero compute and no transcript. `LongSession.open()` only initializes the runtime and takes the journal lock; it does not purchase compute. The runner calls the orphan-adoption path before the first turn, and the adoption path must pass all wallet/miner/model/endpoint/enclave checks before reuse. No paid inference or new voucher accrual has yet been confirmed.

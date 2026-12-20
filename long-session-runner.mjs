@@ -22,9 +22,9 @@ const VOUCHER_ASSET = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f4
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 
 export const LONG_SESSION_MAX_LOCK_SECONDS = 1800;
-export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 900;
+export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 1020;
 export const LONG_SESSION_TARGET_TURNS = 17;
-export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 90;
+export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 60;
 
 const LONG_SESSION_PHASES = [
   'Extract the deliverable, success criteria, constraints, assumptions and unresolved questions. Produce a concrete work plan.',
@@ -243,7 +243,7 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
   const maxTurns = Number(sla?.max_turns ?? sla?.maxTurns ?? 0);
   const maxDuration = BigInt(String(sla?.max_duration ?? sla?.maxDuration ?? 0));
   const reattestEvery = Number(sla?.reattest_every ?? sla?.reattestEvery ?? 0);
-  if (maxTurns < minTurns || maxDuration < BigInt(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS) || maxDuration > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/900-second minimum offer window`);
+  if (maxTurns < minTurns || maxDuration < BigInt(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS) || maxDuration > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/1020-second minimum offer window`);
   const escrow = BigInt(String(escrowRaw));
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
   if (!/^\d+$/.test(String(nonce))) throw new Error('bare open channel nonce is invalid');
@@ -342,8 +342,8 @@ export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, 
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 64 || maxTokens > 1024) {
     throw new Error('LongSession maxTokens must be between 64 and 1024');
   }
-  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 90 || maxTurns * turnTimeoutSeconds > 1530) {
-    throw new Error('LongSession turn timeout must be 15-90 seconds and total maxTurns × timeout must not exceed 1530 seconds');
+  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 60 || maxTurns * turnTimeoutSeconds > 1020) {
+    throw new Error('LongSession turn timeout must be 15-60 seconds and total maxTurns × timeout must not exceed 1020 seconds');
   }
   return { maxTurns, maxTokens, turnTimeoutSeconds };
 }

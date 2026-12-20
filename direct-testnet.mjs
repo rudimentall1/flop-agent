@@ -57,12 +57,12 @@ if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_
 const MAX_TOKENS = 512;
 const LONG_SESSION_MAX_TURNS = Number(process.env.FLOP_LONG_SESSION_MAX_TURNS ?? '17');
 const LONG_SESSION_MAX_TOKENS = Number(process.env.FLOP_LONG_SESSION_MAX_TOKENS ?? '512');
-const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '90');
+const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '60');
 if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 || LONG_SESSION_MAX_TURNS > 17 ||
     !Number.isSafeInteger(LONG_SESSION_MAX_TOKENS) || LONG_SESSION_MAX_TOKENS < 64 || LONG_SESSION_MAX_TOKENS > 1024 ||
     !Number.isSafeInteger(LONG_SESSION_TURN_TIMEOUT_SECONDS) || LONG_SESSION_TURN_TIMEOUT_SECONDS < 15 || LONG_SESSION_TURN_TIMEOUT_SECONDS > 60 ||
-    LONG_SESSION_MAX_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS > 780) {
-  throw new Error('LongSession plan must use 3-17 turns, 64-1024 tokens per turn, 15-60s timeout, and <=780s total turn budget');
+    LONG_SESSION_MAX_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS > 1020) {
+  throw new Error('LongSession plan must use 3-17 turns, 64-1024 tokens per turn, 15-60s timeout, and <=1020s total turn budget');
 }
 const MAX_DURATION_SECONDS = 1200;
 const LONG_SESSION_MAX_LOCK_SECONDS = 1800;
@@ -534,7 +534,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       }
     }
     const modelHashHint = modelHint.modelHash;
-    const requiredOfferDurationSeconds = process.env.FLOP_USE_LONG_SESSION === '1' ? 900 : MAX_DURATION_SECONDS;
+    const requiredOfferDurationSeconds = process.env.FLOP_USE_LONG_SESSION === '1' ? 1020 : MAX_DURATION_SECONDS;
     if (!modelHashHint || (catalogModel && Number(catalogModel.precision) !== 2 && model === DEFAULT_MODEL)) {
       throw new Error(`PRE_SUBMIT: Model ${model} is missing a valid finalized identity; nothing was submitted`);
     }
@@ -686,9 +686,8 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         const runtimeOptions = {
           api, signer: pair, miner, model, maxFlop: escrowCap,
-          // LongSession locks at most 900 seconds and requires a 600-second signed-offer window.
-          // Keep the SDK preflight duration aligned; the old 1200-second direct-session value
-          // silently filtered out offers that the LongSession runtime itself could safely use.
+          // LongSession needs enough signed-offer time for the configured 17 × 60-second turn budget.
+          // Keep SDK preflight filtering aligned with the full bounded execution budget.
           maxDurationSeconds: requiredOfferDurationSeconds, via: 'offer',
           endpoint, indexerUrl: candidate.indexerUrl ?? offerSource,
         };

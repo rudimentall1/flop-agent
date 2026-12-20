@@ -437,6 +437,8 @@ test('orphaned open zero-compute channel is selected only when wallet, model, mi
   assert.equal(candidate.record, record);
   assert.equal(candidate.report.endpoint, state.endpoint);
   await assert.rejects(() => findOrphanedOpenChannelCandidate({ journalSnapshot, api, state: { ...state, endpoint: 'https://m13.flopmesh.com' }, reportDir, model: 'qwen/qwen3-14b', maxTurns: 17 }), /refusing to lock additional escrow/);
+  const ignoredCandidate = await findOrphanedOpenChannelCandidate({ journalSnapshot, api, state: { ...state, miner: '5NewMiner' }, reportDir, model: 'qwen/qwen3-14b', maxTurns: 17, ignoredOpenChannelIds: [channelId] });
+  assert.equal(ignoredCandidate, null);
   fs.rmSync(reportDir, { recursive: true, force: true });
 });
 

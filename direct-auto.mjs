@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, isSafePreSubmitNoOpenReport } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -187,6 +187,20 @@ function knownOrphanedOpenChannels(previous) {
   return channels;
 }
 
+function knownPreSubmitNoOpenReport(previous) {
+  const match = String(previous?.detail ?? '').match(/"evidence_file"\s*:\s*"([^"]+)"/);
+  const reportPath = match?.[1];
+  if (!reportPath || !reportPath.startsWith('/opt/flop-agent/reports/direct-testnet-') || !fs.existsSync(reportPath)) return null;
+  try {
+    const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+    if (!isSafePreSubmitNoOpenReport(report) || report.miner !== previous.miner || report.model !== previous.model || report.endpoint !== previous.endpoint) return null;
+    const completedAt = Date.parse(report.completed_at ?? '');
+    const attemptAt = Number(previous.lastAttemptAt ?? previous.startedAt ?? 0);
+    if (!Number.isFinite(completedAt) || !attemptAt || Math.abs(completedAt - attemptAt) > 5 * 60_000) return null;
+    return { report, reportPath };
+  } catch { return null; }
+}
+
 async function autoReconcile(previous, now) {
   if (!previous) return previous;
   const orphaned = knownOrphanedOpenChannels(previous);
@@ -196,6 +210,16 @@ async function autoReconcile(previous, now) {
   }
   const previousMiners = new Set([previous.submittedMiner, previous.miner].filter(Boolean).map(value => String(value)));
   const matchingOrphaned = orphaned.filter(item => previousMiners.has(String(item.miner)));
+  if (previous.status === 'manual_reconcile_required') {
+    const preSubmit = knownPreSubmitNoOpenReport(previous);
+    if (preSubmit) {
+      const avoidMiners = { ...(previous.avoidMiners ?? {}), [preSubmit.report.miner]: now + 60_000 };
+      const state = { ...previous, status: 'blocked', failureClass: 'no_verified_route', reason: 'previous attempt failed before channel/escrow creation; retry with a fresh signed route', lastAttemptAt: 0, avoidMiners, preSubmitNoOpenEvidence: preSubmit.reportPath };
+      writeState(state);
+      console.log(JSON.stringify({ status: 'auto_reconciled_pre_submit_no_open', reportPath: preSubmit.reportPath, miner: preSubmit.report.miner, retry: 'fresh route' }));
+      return state;
+    }
+  }
   if (previous.status === 'manual_reconcile_required' && matchingOrphaned.length > 0) {
     const latest = matchingOrphaned[0];
     const cooldown = minerAvoidanceMs({ output: [latest.note, previous.detail, previous.reason].filter(Boolean).join(' ') });

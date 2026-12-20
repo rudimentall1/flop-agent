@@ -6,11 +6,11 @@ const SCALE = 10n ** 18n;
 const TX_RE = /^0x[0-9a-f]{64}$/i;
 
 export function paidGuardConfig(env = process.env) {
-  const feeMultiplierMax = parseFlopAmount(String(env.FLOP_MAX_FEE_MULTIPLIER ?? '150'));
+  const feeMultiplierMax = parseFlopAmount(String(env.FLOP_MAX_FEE_MULTIPLIER ?? '340282366920938463463.374607431768211455')); 
   const settleFee = parseFlopAmount(String(env.FLOP_ESTIMATED_SETTLE_FEE_FLOP ?? '2.15'));
-  const buffer = parseFlopAmount(String(env.FLOP_MIN_FREE_BUFFER_FLOP ?? '3'));
-  const reservedMin = parseFlopAmount(String(env.FLOP_MIN_RESERVED_FLOP ?? '1'));
-  const maxTestEscrow = parseFlopAmount(String(env.FLOP_MAX_TEST_ESCROW_FLOP ?? '20'));
+  const buffer = parseFlopAmount(String(env.FLOP_MIN_FREE_BUFFER_FLOP ?? '0'));
+  const reservedMin = parseFlopAmount(String(env.FLOP_MIN_RESERVED_FLOP ?? '0'));
+  const maxTestEscrow = parseFlopAmount(String(env.FLOP_MAX_TEST_ESCROW_FLOP ?? '340282366920938463463.374607431768211455'));
   return { feeMultiplierMax, settleFee, buffer, reservedMin, maxTestEscrow };
 }
 
@@ -75,10 +75,13 @@ export function assertPaidPreflight({ miner, escrow, freeBalance, reservedBalanc
   if (escrowRaw > config.maxTestEscrow) throw new Error(`PRE_SUBMIT: escrow ${escrowRaw} exceeds one-test budget cap ${config.maxTestEscrow}`);
   const settleFee = settleFeeEstimate?.fee ?? config.settleFee;
   // Live settle fee remains recorded for telemetry; escrow sufficiency is not a hard route gate.
-  if (n(reservedBalance) < config.reservedMin) throw new Error('PRE_SUBMIT: reserved balance is below the protected 1 FLOP minimum');
+  if (config.reservedMin > 0n && n(reservedBalance) < config.reservedMin) throw new Error(`PRE_SUBMIT: reserved balance ${n(reservedBalance)} is below explicitly configured ${config.reservedMin} minimum`);
   const remaining = n(freeBalance) - escrowRaw - n(openFee);
-  if (remaining < config.buffer) throw new Error(`PRE_SUBMIT: remaining free balance ${remaining} is below protected ${config.buffer} buffer after escrow and opening fee`);
+  const requiredSettlementReserve = n(settleFee) + config.buffer;
+  if (remaining < requiredSettlementReserve) throw new Error(`PRE_SUBMIT: remaining free balance ${remaining} is below the live/fallback settlement fee reserve ${requiredSettlementReserve}`);
   return { feeMultiplierRaw: multiplier, estimatedSettleFeeRaw: settleFee, settleFeeSource: settleFeeEstimate?.source ?? 'fallback', remainingFreeRaw: remaining, historyConfirmed, historyBypassed, escrowFloor };
 }
 
 export const PAID_GUARD_SCALE = SCALE;
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

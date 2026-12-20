@@ -195,7 +195,7 @@ function knownPreSubmitNoOpenReport(previous) {
     const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
     if (!isSafePreSubmitNoOpenReport(report) || report.miner !== previous.miner || report.model !== previous.model || report.endpoint !== previous.endpoint) return null;
     const completedAt = Date.parse(report.completed_at ?? '');
-    const attemptAt = Number(previous.lastAttemptAt ?? previous.startedAt ?? 0);
+    const attemptAt = Number(previous.lastAttemptAt || previous.startedAt || 0);
     if (!Number.isFinite(completedAt) || !attemptAt || Math.abs(completedAt - attemptAt) > 5 * 60_000) return null;
     return { report, reportPath };
   } catch { return null; }

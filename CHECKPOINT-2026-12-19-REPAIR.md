@@ -359,4 +359,8 @@ At 07:26 UTC the autopilot automatically cleared the 07:24 false manual gate usi
 
 The current process is active and checking Qwen3-14B after Qwen3-4B and Qwen3-1.7B returned no verified route. It has not yet opened another channel. All five timers remain active. No new paid inference or voucher increase is claimed.
 
+## 2026-12-20 — new route selected
+
+The latest autopilot run has passed the earlier model fallbacks and selected miner 5G3qHo… on endpoint m07.flopmesh.com for Qwen3-14B. The exact signed minimum is 0.47 FLOP. The direct-ask child is still running; at the latest check there was no confirmed channel ID or new journal open entry yet. Treat 0.47 FLOP as the confirmed amount, not as a locked escrow until the open transaction is finalized.
+
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

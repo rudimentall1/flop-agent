@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
 const STATE_FILE = '/root/.flop/direct-auto-state.json';
-const IGNORED_OPEN_CHANNELS = parseIgnoredOpenChannels(process.env.FLOP_IGNORE_OPEN_CHANNELS);
+let IGNORED_OPEN_CHANNELS = parseIgnoredOpenChannels(process.env.FLOP_IGNORE_OPEN_CHANNELS);
 const MODELS = (process.env.FLOP_AUTO_MODELS ?? 'qwen/qwen3-4b,qwen/qwen3-1.7b').split(',').map(value => value.trim()).filter(Boolean);
 // Post-runtime-1014057 Agent Vouchers track verified aggregate G_n, not escrow size.
 // Escrow is only the spend ceiling; long-session metering must determine the useful session size.
@@ -162,8 +162,44 @@ function finalizedFailedOpenInRecentJournals(previous) {
   return false;
 }
 
+function knownOrphanedOpenChannels(previous) {
+  const root = '/root/.flop/long-session-journals';
+  if (!previous || !fs.existsSync(root)) return [];
+  const probeState = { ...previous, status: 'manual_reconcile_required' };
+  const days = fs.readdirSync(root).filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort().reverse().slice(0, 3);
+  const channels = [];
+  for (const day of days) {
+    const dir = path.join(root, day);
+    for (const name of fs.readdirSync(dir).filter(value => value.endsWith('.json'))) {
+      try {
+        const journal = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+        if (journal.owner !== AGENT_ADDRESS || journal.genesis !== GENESIS) continue;
+        for (const record of journal.channels ?? []) {
+          if (isKnownOrphanedOpenEvidence(probeState, { ...journal, channels: [record] }, AGENT_ADDRESS)) channels.push({ channel: record.channel, miner: record.miner, note: record.note, turns: Number(record.turns ?? 0) });
+        }
+      } catch { /* malformed or partial journals are never ignore evidence */ }
+    }
+  }
+  return channels;
+}
+
 async function autoReconcile(previous, now) {
-  if (!previous || !['running', 'pending', 'manual_reconcile_required'].includes(previous.status)) return previous;
+  if (!previous) return previous;
+  const orphaned = knownOrphanedOpenChannels(previous);
+  if (orphaned.length > 0) {
+    IGNORED_OPEN_CHANNELS = [...new Set([...IGNORED_OPEN_CHANNELS, ...orphaned.map(item => String(item.channel).toLowerCase())])];
+    process.env.FLOP_IGNORE_OPEN_CHANNELS = IGNORED_OPEN_CHANNELS.join(',');
+  }
+  if (previous.status === 'manual_reconcile_required' && orphaned.length > 0) {
+    const latest = orphaned[0];
+    const cooldown = minerAvoidanceMs({ output: latest.note });
+    const avoidMiners = cooldown > 0 ? { ...(previous.avoidMiners ?? {}), [latest.miner]: now + cooldown } : (previous.avoidMiners ?? {});
+    const state = { ...previous, status: 'blocked', failureClass: 'miner_queue_busy', reason: `known orphan channel ${latest.channel} left to flop-recover; continue with another verified miner`, lastAttemptAt: 0, avoidMiners, ignoredOrphanChannels: orphaned.map(item => item.channel) };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'auto_reconciled_orphaned_channel', ignoredOpenChannels: orphaned.map(item => item.channel), retry: 'fresh miner discovery' }));
+    return state;
+  }
+  if (!['running', 'pending', 'manual_reconcile_required'].includes(previous.status)) return previous;
   // A finalized dispatch failure with exact journal proof is conclusive: the open extrinsic
   // reverted, no channel exists, and only the finalized network fee was charged. Do not let an
   // unavailable Explorer turn this known-safe case into a permanent manual lock.

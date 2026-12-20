@@ -12,6 +12,7 @@ import {
   isSupportedAssuranceTier,
   settledInferenceSpendRaw,
   normalizeMailboxSignedOffer,
+  parseIgnoredOpenChannels,
 } from './direct-testnet-guard.mjs';
 import { estimateWorstCaseTurnGn, loadVerifiedModelMeter, remainingSessionBudget, budgetLimitForJournaledSdk } from './long-session-metering.mjs';
 import { assertDecodePolicyUnchanged, getCachedTemperature, parseDecodePolicy400, parseTemperatureHints, setCachedTemperature } from './adaptive-temperature.mjs';
@@ -526,10 +527,12 @@ export function findReportForChannel(reportDir, channelId) {
   return null;
 }
 
-export async function findOrphanedOpenChannelCandidate({ journalSnapshot, api, state, reportDir, model, maxTurns, expectedChannelId = null }) {
+export async function findOrphanedOpenChannelCandidate({ journalSnapshot, api, state, reportDir, model, maxTurns, expectedChannelId = null, ignoredOpenChannelIds = parseIgnoredOpenChannels() }) {
   const expectedId = String(expectedChannelId ?? '').toLowerCase();
+  const ignored = new Set((ignoredOpenChannelIds ?? []).map(value => String(value).toLowerCase()));
   const records = (journalSnapshot.channels ?? []).filter(record =>
     (!expectedId || String(record.channel ?? '').toLowerCase() === expectedId) &&
+    !ignored.has(String(record.channel ?? '').toLowerCase()) &&
     record.state === 'orphaned' && Number(record.turns ?? 0) === 0 && Boolean(record.channel) && Boolean(record.sessionSeed));
   if (records.length === 0) return null;
   const finalizedHash = await api.rpc.chain.getFinalizedHead();

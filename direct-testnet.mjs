@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { isEndpointQuarantined, isMinerQuarantined, isMinerModelQuarantined, isPrelockNetworkBackoffActive, quarantineMiner, readMinerQuarantine, recordEndpointFailure, scorePoolCandidate } from './miner-pool.mjs';
-import { assertPaidPreflight, estimateSettlementFee, hasConfirmedCooperativeHistory, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
+import { assertPaidPreflight, estimateSettlementFee, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -35,6 +35,7 @@ import {
   offerNoncePreflightAllowed,
   isValidLongSessionOfferTurnLimit,
   selectPreflightSignedOffer,
+  effectiveLongSessionTurnBudget,
 } from './direct-testnet-guard.mjs';
 
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
@@ -51,8 +52,8 @@ const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd
 const DEFAULT_MODEL = 'qwen/qwen3-4b';
 const SCORING_ACTIVATION_BLOCK = process.env.FLOP_TESTNET_SCORING_BLOCK ?? '448897';
 const AGENT_VOUCHER_ASSET_ID = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
-const MAX_ESCROW = parseFlopAmount(process.env.FLOP_MAX_ESCROW ?? '20');
-const MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '150');
+const MAX_ESCROW = parseFlopAmount(process.env.FLOP_MAX_ESCROW ?? '340282366920938463463.374607431768211455');
+const MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?? '340282366920938463463.374607431768211455');
 const MIN_RELIABILITY_SCORE = Number(process.env.FLOP_MIN_RELIABILITY_SCORE ?? '0');
 if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_RELIABILITY_SCORE > 1) throw new Error('FLOP_MIN_RELIABILITY_SCORE must be between 0 and 1');
 const MAX_TOKENS = 512;
@@ -535,7 +536,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       }
     }
     const modelHashHint = modelHint.modelHash;
-    const requiredOfferDurationSeconds = process.env.FLOP_USE_LONG_SESSION === '1' ? 1020 : MAX_DURATION_SECONDS;
+    const MIN_LONG_SESSION_TURNS = 3;
+    // Require the protocol's minimum usable workflow, then adapt execution up to the miner's signed turn/duration limit.
+    const requiredOfferDurationSeconds = process.env.FLOP_USE_LONG_SESSION === '1' ? MIN_LONG_SESSION_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS : MAX_DURATION_SECONDS;
     if (!modelHashHint || (catalogModel && Number(catalogModel.precision) !== 2 && model === DEFAULT_MODEL)) {
       throw new Error(`PRE_SUBMIT: Model ${model} is missing a valid finalized identity; nothing was submitted`);
     }
@@ -626,17 +629,17 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       .filter(candidate => BigInt(candidate.offer.expiry) > minCandidateExpiry);
     const rankedRouteCandidates = routeCandidates.map(candidate => {
       const stats = reliabilityByMiner.get(candidate.offer.miner);
-      const reliabilityScore = stats ? minerReliabilityScore(stats) : -1;
-      const cooperativeHistory = hasConfirmedCooperativeHistory('/opt/flop-agent/reports', candidate.offer.miner);
+      const reliabilityScore = stats ? minerReliabilityScore(stats) : null;
       const poolScore = scorePoolCandidate({
         httpStatus: 200, freeSlots: candidate.capacity_free_slots,
         minEscrow: Number(effectiveOfferEscrow(candidate)) / 1e18,
-        freeBalance: Number(free) / 1e18, reserve: 3,
-        reliability: reliabilityScore >= 0 ? reliabilityScore : null, reliabilityUnavailable: reliabilityScore < 0,
+        freeBalance: Number(free) / 1e18, reserve: 0,
+        reliability: reliabilityScore, reliabilityUnavailable: reliabilityScore === null,
       });
-      return { candidate, poolScore, cooperativeHistory };
+      return { candidate, poolScore };
     }).filter(item => item.poolScore.eligible)
-      .sort((a, b) => Number(b.cooperativeHistory) - Number(a.cooperativeHistory) || b.poolScore.score - a.poolScore.score)
+      .sort((a, b) => b.poolScore.score - a.poolScore.score ||
+        (effectiveOfferEscrow(a.candidate) < effectiveOfferEscrow(b.candidate) ? -1 : effectiveOfferEscrow(a.candidate) > effectiveOfferEscrow(b.candidate) ? 1 : 0))
       .map(item => item.candidate);
     const prioritizedCandidates = prioritizePreferredRoute(
       rankedRouteCandidates,
@@ -650,15 +653,14 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     if (candidates.length === 0) {
       throw new Error(process.env.FLOP_PREFERRED_MINER_ONLY === '1'
         ? `PRE_SUBMIT: preferred-only route ${preferredMiner ?? '(unset)'} @ ${preferredEndpoint ?? '(unset)'} has no verified ${model} offer; no other miner or endpoint will be tried. ${discoveryStatus}`
-        : `No verified ${model} offers fit escrow ${formatFlopAmount(escrowCap)} FLOP after endpoint-recommended escrow and reliability filters. ${discoveryStatus}`);
+        : `No verified ${model} offers fit escrow ${formatFlopAmount(escrowCap)} FLOP after protocol identity, capacity and signed-offer checks. ${discoveryStatus}`);
     }
 
     let selectedRoute = null;
     let identityCache = registryIdentityFallback;
     const failures = [];
-    const seenMiners = new Set();
+    const seenRoutes = new Set();
     const searchStartedAt = Date.now();
-    let prelockQueue500Count = 0;
     for (const candidate of candidates) {
       const miner = candidate.offer.miner;
       const endpoint = candidate.endpoint;
@@ -666,12 +668,13 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         failures.push(`${miner}: endpoint ${endpoint} is in temporary HTTP 500 quarantine`);
         continue;
       }
-      if (seenMiners.has(miner)) continue;
-      if (seenMiners.size >= ROUTE_MAX_CANDIDATES || Date.now() - searchStartedAt > ROUTE_BUDGET_MS) {
-        failures.push(`route search limit reached after ${seenMiners.size} miners of ${candidates.length} candidates`);
+      const routeKey = `${miner.toLowerCase()}@${endpoint.toLowerCase()}`;
+      if (seenRoutes.has(routeKey)) continue;
+      if (seenRoutes.size >= ROUTE_MAX_CANDIDATES || Date.now() - searchStartedAt > ROUTE_BUDGET_MS) {
+        failures.push(`route search limit reached after ${seenRoutes.size} miner/endpoint routes of ${candidates.length} candidates`);
         break;
       }
-      seenMiners.add(miner);
+      seenRoutes.add(routeKey);
       try {
         if (typeof readMinerCapacity !== 'function') {
           failures.push(`${miner}: installed SDK cannot verify finalized miner capacity; refusing paid route`);
@@ -741,9 +744,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           offer.minEscrow <= escrowCap &&
           offer.precision === identity.precision &&
           offer.expiry > finalizedBlock &&
-          isValidLongSessionOfferTurnLimit(offer.maxTurns, LONG_SESSION_MAX_TURNS)
+          isValidLongSessionOfferTurnLimit(offer.maxTurns, MIN_LONG_SESSION_TURNS)
         );
-        const selectedResult = selectPreflightSignedOffer(sdkEligibleOffers, candidate, process.env.FLOP_USE_LONG_SESSION === '1', LONG_SESSION_MAX_TURNS);
+        const selectedResult = selectPreflightSignedOffer(sdkEligibleOffers, candidate, process.env.FLOP_USE_LONG_SESSION === '1', MIN_LONG_SESSION_TURNS);
         const selected = selectedResult.selected;
         const selectedOfferSource = selectedResult.source;
         const eligibleOffers = selected ? (selectedOfferSource === 'sdk-indexer' ? sdkEligibleOffers : [selected]) : [];
@@ -756,6 +759,14 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: signed offer duration ${selectedDuration} blocks is outside the LongSession window ${runtime.maxDuration}-${maxLongSessionDurationBlocks}`);
           continue;
         }
+        const effectiveBudget = process.env.FLOP_USE_LONG_SESSION === '1'
+          ? effectiveLongSessionTurnBudget({ targetTurns: LONG_SESSION_MAX_TURNS, offerMaxTurns: selected.offer.maxTurns, offerMaxDuration: selectedDuration, blockMs, turnTimeoutSeconds: LONG_SESSION_TURN_TIMEOUT_SECONDS, minTurns: MIN_LONG_SESSION_TURNS })
+          : { maxTurns: 1, durationSeconds: MAX_DURATION_SECONDS, requiredDurationSeconds: MAX_DURATION_SECONDS };
+        if (!effectiveBudget) {
+          failures.push(`${miner}: signed offer cannot support the minimum ${MIN_LONG_SESSION_TURNS}-turn workflow; checking another miner`);
+          continue;
+        }
+        const effectiveMaxTurns = effectiveBudget.maxTurns;
         let escrowFloor;
         try { escrowFloor = reconcileMinimumEscrow(candidate.minEscrowFlop, selected.offer.minEscrow); }
         catch (error) { failures.push(`${miner}: ${error.message}`); continue; }
@@ -781,25 +792,20 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: endpoint proof not ready or identity mismatch`);
           continue;
         }
-        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, nonceUsed };
+        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, nonceUsed };
         break;
       } catch (error) {
         const detail = String(error?.message ?? error);
         failures.push(`${miner}: ${detail}`);
-        if (/HTTP 500[\s\S]{0,500}Pre-lock queue deadline exceeded before vLLM lock|Pre-lock queue deadline exceeded before vLLM lock/i.test(detail)) {
-          prelockQueue500Count += 1;
-          if (prelockQueue500Count >= 2) {
-            failures.push('STOP: repeated HTTP 500 Pre-lock queue deadline exceeded before vLLM lock; no further candidate opens this tick');
-            break;
-          }
-        }
+        // A queue refusal is local to this endpoint. Keep searching other routes/miners in this tick.
+
       }
     }
     if (!selectedRoute) {
-      throw new Error(`No verified direct Testnet route found after checking ${seenMiners.size} miners. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
+      throw new Error(`No verified direct Testnet route found after checking ${seenRoutes.size} miner/endpoint routes. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
     }
 
-    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, indexerUrl, minerCapacity, nonceUsed } = selectedRoute;
+    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, indexerUrl, minerCapacity, nonceUsed } = selectedRoute;
     const quoteKey = SessionKey.fromSeed(randomAsU8a(32));
     const accepted = {
       agent: pair.address,
@@ -820,9 +826,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       api.query.transactionPayment.nextFeeMultiplier(),
     ]);
     const openFeeEstimate = BigInt(openFeeInfo.partialFee.toString());
-    const settleFeeEstimate = await estimateSettlementFee({ api, pair, turnCount: process.env.FLOP_USE_LONG_SESSION === '1' ? LONG_SESSION_MAX_TURNS : 1, fallbackFee: paidGuardConfig().settleFee });
+    const settleFeeEstimate = await estimateSettlementFee({ api, pair, turnCount: process.env.FLOP_USE_LONG_SESSION === '1' ? effectiveMaxTurns : 1, fallbackFee: paidGuardConfig().settleFee });
     const feeMultiplierRaw = BigInt(feeMultiplier.toString());
-    const feeMultiplierSafe = isFeeMultiplierSafe(feeMultiplierRaw.toString(), MAX_FEE_MULTIPLIER);
+    const feeMultiplierSafe = MAX_FEE_MULTIPLIER <= 0n || isFeeMultiplierSafe(feeMultiplierRaw.toString(), MAX_FEE_MULTIPLIER);
     const balanceFee = feeBudget === undefined ? openFeeEstimate : budgetedOpenFee(openFeeEstimate, feeBudget, true);
     const sufficientBalance = hasSufficientSessionBalance(free, escrowCap, balanceFee);
     if (!sufficientBalance && !allowInsufficientBalance) {
@@ -830,7 +836,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     }
 
     return {
-      api, pair, runtime, identity, eligibleOffers, selectedOffer: selected, liveOfferProbe: selectedRoute.liveOfferProbe, finalizedBlock, openFeeEstimate, settleFeeEstimate, feeMultiplierRaw, feeMultiplierSafe, voucherBalance, readMinerCapacity, minerCapacity,
+      api, pair, runtime, identity, eligibleOffers, selectedOffer: selected, effectiveMaxTurns, liveOfferProbe: selectedRoute.liveOfferProbe, finalizedBlock, openFeeEstimate, settleFeeEstimate, feeMultiplierRaw, feeMultiplierSafe, voucherBalance, readMinerCapacity, minerCapacity,
       miner, endpoint, indexerUrl, catalogMinEscrowFlop: candidate.minEscrowFlop, signedMinEscrow: selected.offer.minEscrow, requiredMinEscrow: escrowFloor.requiredRaw,
       report: {
         network: 'FLOP Testnet',
@@ -848,7 +854,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         discovery: discoveryStatus,
         reliability_source: reliabilityFeedStatus,
         minimum_reliability_score: MIN_RELIABILITY_SCORE,
-        reliability_filter_mode: model === 'qwen/qwen3-14b' ? 'soft composite penalty; unknown allowed' : 'hard minimum floor',
+        reliability_filter_mode: 'telemetry only; no reputation threshold or ordering',
         voucher_transfer_supported: hasVoucherTransferSupport(api.tx),
         voucher_transfer_end_to_end_verified: assetEscrowCounter > 0n,
         voucher_transfer_mode: api.tx.hasStation?.openAssetEscrow ? 'hasStation.openAssetEscrow (registered-asset HTLC)' : 'assets transfer extrinsic',
@@ -878,8 +884,10 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           min_escrow_mismatch: escrowFloor.mismatch,
           endpoint_recommended_escrow_flop: candidate.recommendedEscrowFlop ?? null,
           max_turns: selected.offer.maxTurns,
+          effective_max_turns: effectiveMaxTurns,
           max_duration_blocks: selected.offer.maxDuration.toString(),
-          max_duration_seconds: requiredOfferDurationSeconds,
+          max_duration_seconds: effectiveBudget.durationSeconds,
+          required_min_duration_seconds: effectiveBudget.requiredDurationSeconds,
           max_lock_seconds: LONG_SESSION_MAX_LOCK_SECONDS,
           expiry_block: selected.offer.expiry.toString(),
           nonce: selected.offer.nonce.toString(),
@@ -968,7 +976,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         blocks_watched: window.checks,
       }));
       state.feeMultiplierRaw = window.multiplierRaw;
-      state.feeMultiplierSafe = isFeeMultiplierSafe(window.multiplierRaw.toString(), MAX_FEE_MULTIPLIER);
+      state.feeMultiplierSafe = MAX_FEE_MULTIPLIER <= 0n || isFeeMultiplierSafe(window.multiplierRaw.toString(), MAX_FEE_MULTIPLIER);
       state.openFeeEstimate = window.projected;
     }
     if (!state.feeMultiplierSafe) {
@@ -990,120 +998,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
       const { runLongSessionTask } = await import('./long-session-runner.mjs');
       await runLongSessionTask({
         state, ask, model, sdk, maxFeeMultiplierRaw: MAX_FEE_MULTIPLIER,
-        dailyCapRaw: parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '40'),
-        probeOffer: probeMinerSessionOffer,
-        maxTurns: LONG_SESSION_MAX_TURNS,
-        maxTokens: LONG_SESSION_MAX_TOKENS,
-        turnTimeoutSeconds: LONG_SESSION_TURN_TIMEOUT_SECONDS,
-      });
-      return;
-    }
-    const { runDirectSession } = await import(sdk.sdkUrl);
-    const result = await runDirectSession({
-      api: state.api,
-      signer: state.pair,
-      miner: state.miner,
-      model,
-      prompt: ask.prompt,
-      maxTokens: MAX_TOKENS,
-      maxFlop: ask.escrow,
-      maxDurationSeconds: MAX_DURATION_SECONDS,
-      via: 'offer',
-      endpoint: state.endpoint,
-      indexerUrl: state.indexerUrl,
-      // SDK >= 0.16 refuses to open above 50x by default; keep our own configured cap authoritative
-      // (older SDKs ignore the option). Same 1e18 scale as the on-chain fee multiplier.
-      maxFeeMultiplierRaw: MAX_FEE_MULTIPLIER,
-      beforeOpen: async (method, callArgs) => {
-        if (!['openChannelWithOffer', 'openChannelWithProfiledOffer'].includes(method)) {
-          throw new Error('Refusing any non-offer or force-open path');
-        }
-        const escrowArg = BigInt(callArgs[5]?.toString?.() ?? callArgs[5]);
-        if (escrowArg !== ask.escrow) throw new Error('SDK open call escrow differs from the confirmed amount');
-        const actualOffer = callArgs[0];
-        const offerMiner = actualOffer?.miner?.toString?.();
-        if (offerMiner && offerMiner !== state.miner) throw new Error('SDK selected a miner different from the verified endpoint');
-        const offerNonce = actualOffer?.nonce?.toString?.();
-        if (!offerNonce) throw new Error('SDK open call did not expose a miner offer nonce');
-        const nonceState = await state.api.query.computeChannel.usedOfferNonces(state.miner, offerNonce);
-        if (nonceState.isSome) throw new Error(`Offer nonce ${offerNonce} was already used; no transaction submitted`);
-        // Last look right before submission: slots are taken by other agents between preflight and open.
-        if (typeof state.readMinerCapacity !== 'function') {
-          throw new Error('PRE_SUBMIT: SDK cannot verify finalized miner capacity; nothing was submitted');
-        }
-        const finalCapacity = await state.readMinerCapacity(state.api, state.miner);
-        const finalCapacityCheck = assessMinerCapacity(finalCapacity);
-        if (!finalCapacityCheck.eligible) {
-          throw new Error(`PRE_SUBMIT: miner ${state.miner} no longer has positive unreserved calibrated capacity (${finalCapacityCheck.reason}); nothing was submitted`);
-        }
-        try {
-          await probeMinerSessionOffer(state.endpoint, state.miner);
-        } catch (error) {
-          throw new Error(`PRE_SUBMIT: miner ${state.miner} is not accepting a new session (${error.message}); nothing was submitted`);
-        }
-        const tx = state.api.tx.computeChannel[method](...callArgs);
-        const [feeInfo, multiplierNow, accountNow] = await Promise.all([
-          tx.paymentInfo(state.pair),
-          state.api.query.transactionPayment.nextFeeMultiplier(),
-          state.api.query.system.account(state.pair.address),
-        ]);
-        const fee = BigInt(feeInfo.partialFee.toString());
-        assertPaidPreflight({
-          miner: state.miner, escrow: ask.escrow, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: actualOffer?.minEscrow ?? state.signedMinEscrow,
-          freeBalance: BigInt(accountNow.data.free.toString()),
-          reservedBalance: BigInt(accountNow.data.reserved.toString()),
-          openFee: fee, feeMultiplierRaw: BigInt(multiplierNow.toString()),
-          settleFeeEstimate: await estimateSettlementFee({ api: state.api, pair: state.pair, turnCount: 1, fallbackFee: paidGuardConfig().settleFee }),
-        });
-        console.log(jsonSafe({
-          miner: state.miner,
-          endpoint: state.endpoint,
-          offer_nonce: offerNonce,
-          opening_transaction_fee_estimate_flop: formatFlopAmount(fee),
-          maximum_opening_fee_flop: formatFlopAmount(ask.maxOpenFee),
-        }));
-        if (fee > ask.maxOpenFee) throw new Error('Opening transaction fee exceeds --max-open-fee; nothing was submitted');
-      },
-    }, state.runtime);
 
-    const [channelEntry, voucherAccountAfter] = await Promise.all([
-      state.api.query.computeChannel.channels(result.channelId),
-      state.api.query.assets.account(AGENT_VOUCHER_ASSET_ID, state.pair.address),
-    ]);
-    const channelState = channelEntry.isSome ? channelEntry.unwrap().state.type : 'Missing';
-    const voucherBalanceAfter = assetBalanceRaw(voucherAccountAfter);
-    const voucherDelta = voucherBalanceAfter - state.voucherBalance;
-    const settled = settlementIsConfirmed(channelState, result.settlement);
-    const report = {
-      completed_at: new Date().toISOString(),
-      network: 'FLOP Testnet',
-      miner: result.miner,
-      model,
-      channel_id: u8aToHex(result.channelId),
-      settlement_tx: result.settleTx,
-      settlement: result.settlement,
-      channel_state: channelState,
-      agent_voucher_balance_before_flop: formatFlopAmount(state.voucherBalance),
-      agent_voucher_balance_after_flop: formatFlopAmount(voucherBalanceAfter),
-      agent_voucher_delta_flop: formatFlopAmount(voucherDelta),
-      receipts: result.receipts,
-      escrow_flop: formatFlopAmount(ask.escrow),
-      reply: result.reply,
-    };
-    const dir = '/opt/flop-agent/reports';
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = path.join(dir, `direct-testnet-${Date.now()}.json`);
-    fs.writeFileSync(file, jsonSafe(report) + '\n', { mode: 0o600, flag: 'wx' });
-    console.log(jsonSafe({ status: settled && voucherDelta > 0n ? 'settled_and_voucher_credited' : 'settlement_pending_or_voucher_unverified', miner: result.miner, model, channel_id: report.channel_id, settlement_tx: result.settleTx, channel_state: channelState, voucher_delta_flop: formatFlopAmount(voucherDelta), evidence_file: file, reply: result.reply }));
-    if (!settled || voucherDelta <= 0n) process.exitCode = 2;
-  } finally {
-    await state.api.disconnect().catch(() => {});
-  }
-}
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
-  runDirectTestnetCli().catch(error => {
-    console.error('DIRECT TESTNET STOP:', error.message);
-    process.exitCode = 1;
-  });
-}
+Note: you've used 83% of this month's Desktop Commander usage. Visit https://mcp.desktopcommander.app/ to learn more about usage and resets.

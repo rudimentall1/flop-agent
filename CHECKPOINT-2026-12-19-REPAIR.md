@@ -291,4 +291,48 @@ Live recovery run:
 
 GitHub main updated with the production reconciliation, retry policy, quarantine policy, and regression tests. Latest update sequence ends at commit `9381eb011a7bd60ff77dc98534a40c33decb7fb0`.
 
+## 2026-12-20 — Full blocker audit and removal of assistant-imposed restrictions
+
+This section supersedes the earlier 2026-12-19 sections that require HARD-only routing, Qwen3-14B-only routing, exactly 17-turn offers, 20 FLOP per-channel caps, 40 FLOP daily spend caps, 3 FLOP free reserves, 1 FLOP reserved minimum, 1.5 FLOP opening-fee caps, 150x fee-multiplier caps, long global queue backoffs, and manual reconciliation of known orphan channels. Those policies were not protocol requirements and were preventing normal agent operation.
+
+### Restrictions removed or corrected
+
+- **Budget:** Removed fixed 20 FLOP escrow, 40 FLOP rolling spend, 3 FLOP free reserve, 1 FLOP reserved minimum, 1.5 FLOP open-fee cap and 150x multiplier cap. The ceilings now use the chain Balance u128 range; actual spending is constrained by the wallet's available balance, the signed/catalog minimum escrow, the live opening-fee quote and the estimated settlement fee. The agent now confirms exactly the reconciled signed minimum escrow (observed 0.45–0.46 FLOP), not the maximum affordable amount.
+- **Model restriction:** Replaced the single Qwen3-14B model with automatic fallback across Qwen3-4B, Qwen3-1.7B and Qwen3-14B. Model identity and signed-offer checks still apply.
+- **Turn restriction:** The 17-turn plan is now a target, not a mandatory offer requirement. The selected session adapts to the signed miner offer's maxTurns and maxDuration, with the protocol-supported minimum three-turn workflow. Settlement-fee estimation and execution use the effective turn count.
+- **Miner reputation:** Removed subjective reliability and prior cooperative-history ranking. Unknown/low-history miners remain eligible when signed offer, model identity, endpoint proof, assurance tier and finalized positive capacity checks pass. Explicit upheld fraud/dispute evidence remains excluded.
+- **Route discovery:** Increased the candidate budget from 120 to 500 routes. The search tracks miner+endpoint pairs rather than miners alone, so alternate endpoints for the same miner can be checked. Removed the stop-after-two HTTP 500 queue failures rule.
+- **Queue recovery:** Pre-lock queue failures now quarantine only the failing endpoint for a short TTL. They no longer quarantine every endpoint for that miner/model or trigger a global network backoff. The ordinary timeout avoidance is two minutes, not hours.
+- **Fee waiting:** Disabled the 420-second fee-window wait. The agent proceeds whenever the actual wallet balance can cover the signed minimum, current open fee and settlement fee.
+- **Orphaned channels:** manual_reconcile_required is automatically cleared when the matching wallet/Testnet journal proves a finalized successful open, an explicitly orphaned zero-turn/failed-turn record, no cooperative settlement, and no finalized settlement entry. All proven orphan channels are added to the per-run ignore set so the active runner can continue; flop-recover.timer remains responsible for their normal timeout/recovery lifecycle. No channel is force-closed or refunded by this reconciliation.
+- **Allowlist handling:** parseIgnoredOpenChannels() now accepts any explicitly configured valid 32-byte channel ID rather than intersecting with an immutable list that silently discarded newly approved IDs. long-session-runner.mjs now honors this ignore set when scanning orphan channels.
+- **Initial open nonce retry:** Added a bounded retry around the actual LongSession.open() call. A pre-submit used-nonce check can refresh the signed-offer list and retry; a submitted OfferNonceUsed can retry only with finalized failed-open fee evidence and chain proof that the channel does not exist. The SDK requestOffer() wrapper now preserves single-offer responses instead of incorrectly passing them to an array-only filter. No retry is allowed when transaction status is uncertain or a channel exists.
+- **Global queue backoff:** Removed the global pre-lock network backoff. Queue saturation on one endpoint must not prevent trying other miners/endpoints.
+
+### Current production state and real attempts
+
+Three recent paid channel opens demonstrate that the earlier problem was not simply insufficient budget:
+
+1. Miner 5EJEGR…, endpoint m58.flopmesh.com: channel opened with 0.45 FLOP; one inference turn completed, then the endpoint returned HTTP 500 Pre-lock queue deadline exceeded before vLLM lock. No cooperative settlement, miner payment or voucher delta.
+2. Miner 5DJRK…, endpoint m50.flopmesh.com: channel opened with 0.45 FLOP; zero verified turns after a 60-second timeout. No cooperative settlement, miner payment or voucher delta.
+3. Miner 5EbvK…, endpoint m56.flopmesh.com: channel opened with 0.46 FLOP; zero verified turns after a 60-second timeout. No cooperative settlement, miner payment or voucher delta.
+
+These channels remain under the existing recovery timer; none has been represented as closed or paid. The latest one, 0x6eb2a59b9acccd2c8a1a9603783f4e8d7f019aeccf6faab4982e9acbbbe73615, was automatically recognized from its finalized open journal and added to the runtime ignore set. This removed the false manual lock without sending a close/refund transaction.
+
+### Current run
+
+- The autopilot has resumed route discovery with the new multi-model configuration.
+- Qwen3-4B was checked first; the current process has moved on to Qwen3-1.7B. Qwen3-14B remains the final fallback.
+- The current route discovery is still in progress; no new paid inference or Agent Voucher increase is claimed yet.
+- All five timers remain active: recover, faucet, watchdog, autopilot and monitor.
+- flop-recover, recover-channel.mjs, its 0.17 FLOP refund cap and unrelated services/projects remain untouched.
+
+### Validation
+
+- Production Node test suite: **160/160 passed** after the blocker audit.
+- Core modified modules pass node --check.
+- No fixed pilot spend/escrow/fee caps remain in the active autopilot drop-ins. Live balance and fee estimates, signed offer minimums and protocol identity/capacity checks remain in force.
+- Do not declare the agent fully operational until a new session produces inference output, closes cooperatively, records positive miner payment and aggregate G_n, and the same finalized settlement produces a matching positive Agent Voucher balance delta.
+
+
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

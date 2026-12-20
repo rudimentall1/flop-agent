@@ -28,7 +28,7 @@ import {
   parseAvoidMiners,
   isMinerTurnTimeout,
   isMinerOfferUnavailable,
-  isCapacityRaceText, orphanedChannelRoute,
+  isCapacityRaceText, orphanedChannelRoute, mergeOfferFeedsWithEndpointAds,
   offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,
@@ -1048,4 +1048,18 @@ test('orphaned zero-turn channel pins the next preflight to the same miner and e
   assert.equal(orphanedChannelRoute(previous, { ...report, channel_state: 'Closed' }), null);
   assert.equal(orphanedChannelRoute(previous, { ...report, endpoint: 'https://other.example' }), null);
   assert.equal(orphanedChannelRoute(previous, { ...report, channel_id: `0x${'cd'.repeat(32)}` }), null);
+});
+
+
+test('fallback FLOPMesh offers are enriched from endpoint directory when primary mailbox rows are absent', () => {
+  const modelHash = `0x${'11'.repeat(32)}`;
+  const fallbackRows = [{ offer: { miner: '5Miner', modelHash, maxDuration: '3600', minEscrow: '100', nonce: '1' }, minerSignature: `0x${'22'.repeat(64)}` }];
+  const endpointAds = [{ miner: '5Miner', modelHash, ready: true, gasPaused: false, capacity_fits: true,
+    capacity_free_slots: 2, endpoint: 'https://m62.flopmesh.com', minEscrowFlop: '0.48', recommendedEscrowFlop: '0.55' }];
+  const merged = mergeOfferFeedsWithEndpointAds({ mailboxRows: [], fallbackRows, endpointAds, modelSlug: 'qwen/qwen3-14b', modelHash });
+  assert.equal(merged.source, 'fallback');
+  assert.equal(merged.rows.length, 1);
+  assert.equal(merged.rows[0].minEscrowFlop, '0.48');
+  assert.equal(merged.rows[0].recommendedEscrowFlop, '0.55');
+  assert.equal(merged.rows[0].endpoint, 'https://m62.flopmesh.com');
 });

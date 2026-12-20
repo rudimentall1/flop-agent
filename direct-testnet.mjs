@@ -14,6 +14,7 @@ import {
   effectiveOfferEscrow,
   minerReliabilityScore,
   mergeMailboxOffersWithEndpointAds,
+  mergeOfferFeedsWithEndpointAds,
   isRetryableIndexerError,
   hasSufficientSessionBalance,
   requiredSessionBalance,
@@ -569,30 +570,30 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     const reliabilityFeedStatus = `mailbox facts ${mailboxReliability.size}; ${explorerReliabilityStatus}; merged ${reliabilityByMiner.size} miners`;
 
     let candidateRows = [];
-    let endpointDirectoryStatus = 'not queried';
-    if (mailboxRows.length > 0) {
-      try {
-        const endpointUrl = new URL('/api/endpoint-ads', ENDPOINT_DIRECTORY);
-        const endpointResponse = await fetch(endpointUrl, { signal: AbortSignal.timeout(15000) });
-        if (!endpointResponse.ok) throw new Error(`endpoint directory HTTP ${endpointResponse.status}`);
-        const endpointFeed = await endpointResponse.json();
-        const endpointAds = endpointFeed.data ?? [];
-        endpointDirectoryStatus = `${endpointFeed.readyCount ?? endpointAds.length} ready endpoint ads from ${ENDPOINT_DIRECTORY}`;
-        candidateRows = mergeMailboxOffersWithEndpointAds(mailboxRows, endpointAds, model, modelHashHint)
-          .map(row => ({ ...row, indexerUrl: INDEXER }));
-      } catch (error) {
-        endpointDirectoryStatus = `unavailable (${error.message})`;
-      }
+    let endpointDirectoryStatus = 'unavailable';
+    let endpointAds = [];
+    try {
+      const endpointUrl = new URL('/api/endpoint-ads', ENDPOINT_DIRECTORY);
+      const endpointResponse = await fetch(endpointUrl, { signal: AbortSignal.timeout(15000) });
+      if (!endpointResponse.ok) throw new Error(`endpoint directory HTTP ${endpointResponse.status}`);
+      const endpointFeed = await endpointResponse.json();
+      endpointAds = endpointFeed.data ?? [];
+      endpointDirectoryStatus = `${endpointFeed.readyCount ?? endpointAds.length} ready endpoint ads from ${ENDPOINT_DIRECTORY}`;
+    } catch (error) {
+      endpointDirectoryStatus = `unavailable (${error.message})`;
     }
 
+    const primaryMerge = mergeOfferFeedsWithEndpointAds({ mailboxRows, endpointAds, modelSlug: model, modelHash: modelHashHint });
+    candidateRows = primaryMerge.rows.map(row => ({ ...row, indexerUrl: INDEXER }));
     let offerSource = INDEXER;
     let discoveryStatus = `primary mailbox: ${mailboxStatus}; endpoint directory: ${endpointDirectoryStatus}`;
     if (candidateRows.length === 0) {
       try {
         const fallbackRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
-        candidateRows = fallbackRows.map(row => ({ ...row, indexerUrl: FLOPMESH_INDEXER }));
+        const fallbackMerge = mergeOfferFeedsWithEndpointAds({ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint });
+        candidateRows = fallbackMerge.rows.map(row => ({ ...row, indexerUrl: FLOPMESH_INDEXER }));
         offerSource = FLOPMESH_INDEXER;
-        discoveryStatus += `; fallback FLOPMesh: ${candidateRows.length} rows`;
+        discoveryStatus += `; fallback FLOPMesh: ${fallbackRows.length} rows, ${candidateRows.length} matched ready endpoint ads`;
       } catch (error) {
         discoveryStatus += `; fallback FLOPMesh failed: ${error.message}`;
       }

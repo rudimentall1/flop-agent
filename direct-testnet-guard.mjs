@@ -244,6 +244,13 @@ export function mergeMailboxOffersWithEndpointAds(offers, endpointAds, modelSlug
   });
 }
 
+export function mergeOfferFeedsWithEndpointAds({ mailboxRows = [], fallbackRows = [], endpointAds = [], modelSlug, modelHash }) {
+  const primary = mergeMailboxOffersWithEndpointAds(mailboxRows, endpointAds, modelSlug, modelHash);
+  if (primary.length > 0) return { rows: primary, source: 'primary' };
+  const fallback = mergeMailboxOffersWithEndpointAds(fallbackRows, endpointAds, modelSlug, modelHash);
+  return { rows: fallback, source: fallback.length > 0 ? 'fallback' : 'none' };
+}
+
 export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, finalizedBlock, reliabilityByMiner = new Map(), minReliabilityScore = -1, { allowUnknownReliability = false, softReliability = false } = {}) {
   if (!Array.isArray(rows)) return [];
   const reliabilityFor = miner => reliabilityByMiner instanceof Map ? reliabilityByMiner.get(miner) : reliabilityByMiner?.[miner];

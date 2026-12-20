@@ -325,3 +325,14 @@ Separated the two bounds:
 - Minimum offer window for the 17 × 60-second run remains **1020 seconds**.
 
 This accepts the currently advertised 3600-block offer while the agent still targets a bounded 1800-second work window; the SDK and runner continue to require sufficient remaining time and enforce the max lock ceiling. No daily budget, escrow ceiling, fee cap, recovery script, or timer was changed.
+
+
+### 2026-12-20 — Fallback offer feed now uses the endpoint directory
+
+The alternate-miner read-only scan exposed a data-join bug: when the primary mailbox returned HTTP 502, the fallback FLOPMesh offer rows were used without querying `/api/endpoint-ads`. Those rows had signed minimum escrow but lacked the endpoint catalog minimum, so all candidates failed closed with `catalog minEscrowFlop is unavailable`.
+
+Fixed the discovery sequence: query the endpoint directory independently of primary mailbox success, merge primary mailbox offers with ads first, and if needed merge fallback FLOPMesh offers with the same ads. Candidates are still admitted only when the ad is ready, not gas-paused, has positive free slots, matches the on-chain model hash, and supplies an HTTPS endpoint. Catalog and signed minimum escrow are still reconciled by taking the larger value; no missing catalog minimum is bypassed.
+
+Read-only validation against live feeds: primary mailbox returned HTTP 502; endpoint directory returned **432 ready ads**; fallback FLOPMesh returned **57 offers**, all 57 matched ready endpoint ads. A verified route was found for the existing miner `5G6SaGsNyhPjoRNAHAFTDrg1xkgtsn8Nifs9cYvUrZPsCSqJ` at `https://m62.flopmesh.com`: 5 free slots, 74,202 free capacity units, SOFT assurance, endpoint proof VERIFIED, live offer probe HTTP 200, model Qwen3-14B, 0.46 FLOP reconciled minimum escrow, and estimated open fee 0.5056424877 FLOP. The offer nonce was already used, so the paid executor must obtain a fresh offer before opening; no transaction was submitted by this read-only probe.
+
+The voucher balance in this preflight snapshot remained 166.523325682532657762 FLOP. This is route readiness only, not a completed inference or new voucher accrual.

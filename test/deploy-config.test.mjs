@@ -110,6 +110,10 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
     'preflight requires a 1020-second signed-offer window for the 17-turn execution budget');
   assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
     'SDK offer filtering must use the same LongSession minimum duration');
+  assert.match(DIRECT_TESTNET, /new URL\('\/api\/endpoint-ads', ENDPOINT_DIRECTORY\)/,
+    'endpoint directory must be queried even when the primary mailbox is unavailable');
+  assert.match(DIRECT_TESTNET, /mergeOfferFeedsWithEndpointAds\(\{ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint \}\)/,
+    'fallback FLOPMesh offers must be enriched with catalog escrow and live endpoint data');
   assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_SECONDS = 3600/ ,
     'LongSession accepts the currently advertised 3600-block signed offer ceiling');
   assert.match(DIRECT_TESTNET, /offer\.maxDuration <= maxLongSessionDurationBlocks/,

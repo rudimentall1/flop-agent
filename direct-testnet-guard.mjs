@@ -518,6 +518,26 @@ const DIRECT_AUTO_NO_ROUTE_RETRY_MS = 60 * 1000;
 const DIRECT_AUTO_CAPACITY_RACE_RETRY_MS = 60 * 1000;
 
 // Miners that just rejected an open (capacity race, dispatch error) are skipped for a while.
+export function isKnownOrphanedOpenEvidence(state, journal, owner = "5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB") {
+  if (!state || state.status !== 'manual_reconcile_required' || !journal || journal.owner !== owner ||
+      journal.genesis !== '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800') return false;
+  const miner = String(state.submittedMiner ?? state.miner ?? '');
+  if (!miner) return false;
+  return (journal.channels ?? []).some(record => {
+    const channel = String(record.channel ?? '').toLowerCase();
+    const note = String(record.note ?? '');
+    const turns = Number(record.turns ?? 0);
+    if (!channel || record.miner !== miner || String(record.state).toLowerCase() !== 'orphaned' ||
+        record.claim?.cooperative === true || !/turn failed|no verified turns|timed out|queue deadline/i.test(note) ||
+        !Number.isSafeInteger(turns) || turns < 0) return false;
+    const opened = (journal.entries ?? []).some(entry => entry.kind === 'open' && entry.status === 'succeeded' &&
+      String(entry.channel ?? '').toLowerCase() === channel && /^0x[0-9a-f]{64}$/i.test(String(entry.txHash ?? '')));
+    const settled = (journal.entries ?? []).some(entry => /settle|close|finalize/i.test(String(entry.kind ?? '')) &&
+      entry.status === 'succeeded' && String(entry.channel ?? '').toLowerCase() === channel);
+    return opened && !settled;
+  });
+}
+
 export function isFinalizedFailedOpenEvidence(state, journal, owner = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB') {
   if (!state || state.status !== 'manual_reconcile_required' || !journal || journal.owner !== owner) return false;
   if (journal.genesis !== '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800') return false;

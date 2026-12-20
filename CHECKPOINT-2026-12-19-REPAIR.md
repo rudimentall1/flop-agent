@@ -285,3 +285,12 @@ Corrected the policy coherently rather than leaving a 90-second timeout that cou
 Validation: **144/144 tests passed** after this correction. A read-only `direct-status qwen/qwen3-14b` probe was started to confirm a route can now pass preflight; it does not submit a channel-opening transaction. Do not start a second autopilot while that probe is running.
 
 Important: the existing 0.46-FLOP channel is still open with zero compute and no transcript. `LongSession.open()` only initializes the runtime and takes the journal lock; it does not purchase compute. The runner calls the orphan-adoption path before the first turn, and the adoption path must pass all wallet/miner/model/endpoint/enclave checks before reuse. No paid inference or new voucher accrual has yet been confirmed.
+
+
+### 2026-12-20 — Align direct-auto child timeout with route-search budget
+
+A second independent timeout mismatch was found after the 60-second/1020-second plan fix: `FLOP_ROUTE_BUDGET_SECONDS=600` allowed `direct-testnet.mjs` to search up to ten minutes, but `direct-auto.mjs` terminated every `direct-status` child after 120 seconds. This made the configured route budget ineffective and could kill a valid route scan before it finished.
+
+`direct-auto.mjs` now derives `ROUTE_PROBE_TIMEOUT_MS` from the configured route budget plus a 30-second startup margin, with a 120-second floor, and uses it for both normal and escrow-constrained `direct-status` calls. A regression test checks both call paths.
+
+The 06:05 UTC timer run was started with the old parent timeout before this change and must not be mistaken for validation of the new timeout. It is read-only until direct-status returns a verified route; no new channel open is submitted by the preflight itself.

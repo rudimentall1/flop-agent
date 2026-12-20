@@ -27,6 +27,8 @@ const WAIT_FOR_FEE_WINDOW = Number.isInteger(FEE_WINDOW_WAIT_SECONDS) && FEE_WIN
 // for verified inference. The cap is calculated from the live fee quote on every run.
 const RESERVE = parseFlopAmount(process.env.FLOP_AUTO_RESERVE ?? '3');
 const DAILY_CAP = parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '40');
+// The direct-status child must be allowed to finish the configured signed-offer route search.
+const ROUTE_PROBE_TIMEOUT_MS = Math.max(120_000, (Number(process.env.FLOP_ROUTE_BUDGET_SECONDS ?? '120') + 30) * 1000);
 // The chain SLA is block-based, not wall-clock based. During the 2026-12-18 incident
 // 3,596 SLA blocks took materially longer than the nominal 20-minute channel duration.
 // Keep the child alive long enough to execute the SDK's own on-chain timeout/refund path.
@@ -200,7 +202,7 @@ async function networkHeadReference() {
 async function runFreshStatus(model) {
   let run;
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    run = await runNode(['agent.mjs', 'direct-status', model], 120_000);
+    run = await runNode(['agent.mjs', 'direct-status', model], ROUTE_PROBE_TIMEOUT_MS);
     if (run.code !== 0) return run;
     let parsed;
     try { parsed = latestPreflight(run.stdout); } catch { return run; }
@@ -287,7 +289,7 @@ async function main() {
 
     let minimumEscrow = effectivePreflightEscrow(candidatePreflight.selected_offer);
     if (minimumEscrow > affordableCap) {
-      preflightRun = await runNode(['agent.mjs', 'direct-status', model, '--max-escrow', formatFlopAmount(affordableCap)], 120_000);
+      preflightRun = await runNode(['agent.mjs', 'direct-status', model, '--max-escrow', formatFlopAmount(affordableCap)], ROUTE_PROBE_TIMEOUT_MS);
       if (preflightRun.code !== 0) {
         failures.push(model + ': no verified route fits affordable escrow ' + formatFlopAmount(affordableCap) + ' FLOP; ' + (preflightRun.stderr || preflightRun.stdout).slice(-900));
         continue;

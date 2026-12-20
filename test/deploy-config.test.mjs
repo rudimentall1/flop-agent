@@ -87,6 +87,12 @@ function cliMajorMinor(dir) {
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 
+test('direct-auto allows the full configured route-search budget plus startup margin', () => {
+  assert.match(DIRECT_AUTO, /const ROUTE_PROBE_TIMEOUT_MS = Math.max\(120_000, \(Number\(process\.env\.FLOP_ROUTE_BUDGET_SECONDS \?\? '120'\) \+ 30\) \* 1000\)/);
+  assert.match(DIRECT_AUTO, /runNode\(\['agent\.mjs', 'direct-status', model\], ROUTE_PROBE_TIMEOUT_MS\)/);
+  assert.match(DIRECT_AUTO, /runNode\(\['agent\.mjs', 'direct-status', model, '--max-escrow', formatFlopAmount\(affordableCap\)\], ROUTE_PROBE_TIMEOUT_MS\)/);
+});
+
 test('autopilot runs the bounded 17-turn growing-context LongSession and keeps miner failover enabled', () => {
   const feeWindow = readConf('fee-window.conf');
   assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');

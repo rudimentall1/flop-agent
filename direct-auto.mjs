@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -543,7 +543,7 @@ async function main() {
   // A dispatch error (`STOP: computeChannel.<Error>`) means the open extrinsic was included but
   // failed: the chain reverts it, so no channel exists and only the fee was spent. Confirm that with
   // the explorer before treating it as safe; anything else stays a manual reconcile.
-  const dispatchRejected = !knownPreSubmit && !execution.timedOut && /STOP: computeChannel\.[A-Za-z]+/.test(output);
+  const dispatchRejected = !knownPreSubmit && !execution.timedOut && (isVerifiedDispatchFailure(output) || /STOP: computeChannel\.[A-Za-z]+/.test(output));
   const noChannelCreated = dispatchRejected &&
     canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0, IGNORED_OPEN_CHANNELS).ok;
   const safeFailure = knownPreSubmit || noChannelCreated || zeroTurnQueueFailure;
@@ -581,3 +581,5 @@ main().catch(error => {
   console.error('FLOP AUTOPILOT STOP:', error.message);
   process.exitCode = 1;
 });
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

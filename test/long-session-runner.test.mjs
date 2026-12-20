@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, summarizeJournalAccounting, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, openWithOfferNonceRetry, summarizeJournalAccounting, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -214,7 +214,7 @@ test('17-turn plan respects the 1800-second work window and 3600-second signed o
   assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 60);
   assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
   assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
-  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 1020);
+  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 180);
   assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 60 });
   assert.throws(() => validateLongSessionPlan({ maxTurns: 18 }), /between 3 and 17/);
   assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 60 }).turnTimeoutSeconds, 60);
@@ -558,5 +558,37 @@ test('expired orphan channels are not selected for reattachment', () => {
 });
 
 
+
+
+test('initial LongSession.open retries only after a fresh nonce and conclusive failure evidence', async () => {
+  const makeJournal = () => {
+    const stateData = { channels: [], entries: [] };
+    return { state: () => stateData, acquire: async () => {}, release: async () => {}, budgetDebit: () => 0n, stateData };
+  };
+  const journal = makeJournal();
+  let opens = 0;
+  let refreshes = 0;
+  const result = await openWithOfferNonceRetry({
+    open: async () => { opens += 1; if (opens === 1) throw new Error('PRE_SUBMIT: miner-signed offer nonce was already used on-chain'); return 'opened'; },
+    refreshOffers: async () => { refreshes += 1; return [{ offer: { nonce: '2' } }]; },
+    journal, api: {}, maxRetries: 3,
+  });
+  assert.equal(result.session, 'opened');
+  assert.equal(result.attempts, 2);
+  assert.equal(refreshes, 1);
+
+  const noEvidenceJournal = makeJournal();
+  await assert.rejects(() => openWithOfferNonceRetry({
+    open: async () => { throw new Error('OfferNonceUsed'); },
+    refreshOffers: async () => [{ offer: { nonce: '3' } }],
+    journal: noEvidenceJournal, api: {},
+  }), /without conclusive pre-submit or finalized failed-open evidence/);
+
+  const noFreshJournal = makeJournal();
+  await assert.rejects(() => openWithOfferNonceRetry({
+    open: async () => { throw new Error('PRE_SUBMIT: miner-signed offer nonce was already used on-chain'); },
+    refreshOffers: async () => [], journal: noFreshJournal, api: {},
+  }), /no fresh unused signed offer/);
+});
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

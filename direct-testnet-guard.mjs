@@ -491,6 +491,10 @@ export function extractSubmittedMiner(output) {
     ? candidate : null;
 }
 
+export function isVerifiedDispatchFailure(output) {
+  return typeof output === 'string' && /SAFE_DISPATCH_FAILED:/.test(output);
+}
+
 export function isDefinitelyPreSubmitFailure(output) {
   if (typeof output !== 'string') return false;
   if (/OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed|dispatchFailed/i.test(output)) return false;
@@ -810,3 +814,5 @@ export function canAutoReconcile(state, channels, now = Date.now(), minAgeMs = 4
   if (!onlyApprovedOrphans && (!Number.isFinite(since) || since <= 0 || now - since < minAgeMs)) return { ok: false, reason: 'too_recent' };
   return { ok: true, reason: onlyApprovedOrphans ? 'operator_approved_orphan_only' : 'no_unignored_open_channel', ignoredOpenChannels: channels.length - open.length };
 }
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_QUARANTINE_FILE = '/opt/flop-agent/data/miner-quarantine.json';
-const BASE_COOLDOWN_MS = { 400: 30 * 60_000, 500: 60 * 60_000, 503: 10 * 60_000, timeout: 2 * 60 * 60_000 };
-const MAX_COOLDOWN_MS = 6 * 60 * 60_000;
+const BASE_COOLDOWN_MS = { 400: 60_000, 500: 2 * 60_000, 503: 60_000, timeout: 2 * 60_000 };
+const MAX_COOLDOWN_MS = 5 * 60_000;
 
 export function recordMinerFailure(state, miner, status, now = Date.now(), detail = '') {
   if (!miner || !BASE_COOLDOWN_MS[status]) return { state: state ?? { version: 1, miners: {} }, cooldownUntil: null, failureCount: 0 };
@@ -21,10 +21,10 @@ export function recordMinerFailure(state, miner, status, now = Date.now(), detai
 
 
 const ENDPOINT_BASE_COOLDOWN_MS = 30 * 60_000;
-const PRELOCK_QUARANTINE_BASE_MS = 12 * 60 * 60_000;
-const PRELOCK_QUARANTINE_MAX_MS = 24 * 60 * 60_000;
+const PRELOCK_QUARANTINE_BASE_MS = 2 * 60_000;
+const PRELOCK_QUARANTINE_MAX_MS = 5 * 60_000;
 export const PRELOCK_NETWORK_WINDOW_MS = 60 * 60_000;
-export const PRELOCK_NETWORK_BACKOFF_MS = 90 * 60_000;
+export const PRELOCK_NETWORK_BACKOFF_MS = 3 * 60_000;
 const PRELOCK_NETWORK_THRESHOLD = 3;
 const PRELOCK_NETWORK_REASON = 'Pre-lock queue deadline exceeded before vLLM lock';
 
@@ -163,3 +163,5 @@ export function scorePoolCandidate({ httpStatus, freeSlots, minEscrow, freeBalan
   const eligible = httpStatus === 200 && slots > 0 && affordable && !quarantined;
   return { score: Number(score.toFixed(3)), eligible, affordable, affordabilityKnown, reliabilityKnown, reliability: rel, reliabilityPenalty, statusPenalty };
 }
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

@@ -363,4 +363,12 @@ The current process is active and checking Qwen3-14B after Qwen3-4B and Qwen3-1.
 
 The latest autopilot run has passed the earlier model fallbacks and selected miner 5G3qHo… on endpoint m07.flopmesh.com for Qwen3-14B. The exact signed minimum is 0.47 FLOP. The direct-ask child is still running; at the latest check there was no confirmed channel ID or new journal open entry yet. Treat 0.47 FLOP as the confirmed amount, not as a locked escrow until the open transaction is finalized.
 
+## 2026-12-20 follow-up — verified preflight offer injection
+
+The 07:27 UTC attempt on miner 5G3qHo… / m07.flopmesh.com also failed before creating a channel, with zero escrow and zero turns. The SDK indexer did not provide an offer matching the already verified preflight route, so LongSession fell through to its bare-open path. The earlier raw/wrapped normalization was not sufficient by itself.
+
+The runner now merges the exact verified preflight-signed offer into the SDK runtime offer list as a fallback, while still checking miner/model/enclave identity and querying the chain to reject a used nonce. The same fallback is available through requestOffer when the indexer returns no offer. It does not permit unsigned bare opens.
+
+Validation remains 161/161 tests passed. This newest preflight-offer injection is published on GitHub main. A new run after this last change has not yet been verified.
+
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

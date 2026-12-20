@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -573,12 +573,11 @@ async function main() {
     canAutoReconcile({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, await fetchAgentChannels(), Date.now(), 0, IGNORED_OPEN_CHANNELS).ok;
   const safeFailure = knownPreSubmit || noChannelCreated || zeroTurnQueueFailure;
   const capacityRace = safeFailure && isCapacityRaceText(output);
-  const minerTimedOut = execution.timedOut || isMinerTurnTimeout(output);
-  const avoidMiners = minerTimedOut && submittedMiner
-    ? { ...avoidNow, [submittedMiner]: Date.now() + 2 * 60 * 60_000 }
-    : (capacityRace || noChannelCreated) && (submittedMiner || running.miner)
-      ? { ...avoidNow, [submittedMiner || running.miner]: Date.now() + 20 * 60_000 }
-      : avoidNow;
+  const avoidDurationMs = minerAvoidanceMs({ output, timedOut: execution.timedOut, capacityRace, noChannelCreated });
+  const avoidMiner = submittedMiner || running.miner;
+  const avoidMiners = avoidDurationMs > 0 && avoidMiner
+    ? { ...avoidNow, [avoidMiner]: Date.now() + avoidDurationMs }
+    : avoidNow;
   const state = {
     ...running,
     miner: submittedMiner || running.miner,

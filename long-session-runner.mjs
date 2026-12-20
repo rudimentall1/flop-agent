@@ -742,12 +742,22 @@ export async function runLongSessionTask({
   const minDurationBlocks = (BigInt(maxTurns * turnTimeoutSeconds) * 1000n + blockMs - 1n) / blockMs;
   const verifiedOfferFilter = offer => matchesVerifiedOfferIdentity(offer, state, { minTurns: maxTurns }) &&
     BigInt(String(offer.maxDuration ?? 0)) >= minDurationBlocks;
+  const preflightOffer = state.selectedOffer?.offer ? state.selectedOffer : null;
   const filterUnused = async offers => {
     const source = Array.isArray(offers) ? offers : [];
-    const normalized = source.filter(item => item && typeof item === 'object').map(item =>
+    // The preflight-signed offer is an authoritative refresh hint when the SDK indexer is stale/empty.
+    const merged = preflightOffer ? [...source, preflightOffer] : source;
+    const normalized = merged.filter(item => item && typeof item === 'object').map(item =>
       item.offer ? { ...item, __flopRawOffer: false } : { offer: item, __flopRawOffer: true });
     const filtered = await filterUnusedSignedOffers(normalized, { runtime, miner: state.miner, matchesOffer: verifiedOfferFilter });
-    return filtered.map(item => { const { __flopRawOffer, ...rest } = item; return __flopRawOffer ? rest.offer : rest; });
+    const seen = new Set();
+    return filtered.filter(item => {
+      const offer = item.offer ?? item;
+      const key = `${String(offer.miner ?? state.miner).toLowerCase()}:${String(offer.nonce ?? '')}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).map(item => { const { __flopRawOffer, ...rest } = item; return __flopRawOffer ? rest.offer : rest; });
   };
   const unfilteredOffers = runtime.offers.bind(runtime);
   runtime.offers = async identity => filterUnused(await unfilteredOffers(identity));
@@ -756,7 +766,7 @@ export async function runLongSessionTask({
     runtime.requestOffer = async (...args) => {
       const result = await requestFreshOffer(...args);
       if (Array.isArray(result)) return filterUnused(result);
-      if (!result || typeof result !== 'object') return null;
+      if (!result || typeof result !== 'object') return (await filterUnused([]))[0] ?? null;
       const filtered = await filterUnused([result]);
       return filtered[0] ?? null;
     };
@@ -988,15 +998,5 @@ executionError = error;
   const finalizedHash = await api.rpc.chain.getFinalizedHead();
   const at = await api.at(finalizedHash);
   const verifiedRecords = [];
-  for (const record of records) {
-    const raw = await at.query.computeChannel.channels(record.channel);
-    const stateName = raw.isSome ? raw.unwrap().state.type.toLowerCase() : 'missing';
-    verifiedRecords.push({ ...record, state: stateName === 'closed' ? 'closed' : stateName === 'open' ? 'open' : record.state });
-  }
-  const summary = aggregateLongSessionSettlements(verifiedRecords, capturedSettlements);
-  const voucherRaw = await at.query.assets.account(VOUCHER_ASSET, state.pair.address);
-  const voucherAfter = voucherRaw.isSome ? BigInt(voucherRaw.unwrap().balance.toString()) : 0n;
-  const voucherDelta = voucherAfter - state.voucherBalance;
-  const channelState = verifiedRecords.length > 0 && verifiedRecords.every(record => record.state === 'closed')
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

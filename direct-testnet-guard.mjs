@@ -516,6 +516,13 @@ const DIRECT_AUTO_NO_ROUTE_RETRY_MS = 60 * 1000;
 const DIRECT_AUTO_CAPACITY_RACE_RETRY_MS = 60 * 1000;
 
 // Miners that just rejected an open (capacity race, dispatch error) are skipped for a while.
+export function isSafePreSubmitNoOpenReport(report) {
+  if (!report || report.channel_id || (report.channel_ids ?? []).length > 0 ||
+      Number(report.escrow_flop ?? 0) !== 0 || (report.turns ?? []).length > 0 ||
+      report.settlement_tx || (report.failed_open_attempts ?? []).length > 0) return false;
+  return /runtime has no unconsented open constants to price a bare open|miner-signed offer nonce was already used on-chain|no fresh signed offer|no available signed offer/i.test(String(report.execution_error ?? ''));
+}
+
 export function isKnownOrphanedOpenEvidence(state, journal, owner = "5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB") {
   if (!state || state.status !== 'manual_reconcile_required' || !journal || journal.owner !== owner ||
       journal.genesis !== '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800') return false;

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -146,8 +146,33 @@ async function fetchAgentChannels() {
 
 // Clears an old running/manual-reconcile state only when no non-ignored open channel remains;
 // explicitly allowlisted legacy channels stay untouched and all other open channels remain blocking.
+function finalizedFailedOpenInRecentJournals(previous) {
+  const root = '/root/.flop/long-session-journals';
+  if (!previous || !fs.existsSync(root)) return false;
+  const days = fs.readdirSync(root).filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort().reverse().slice(0, 3);
+  for (const day of days) {
+    const dir = path.join(root, day);
+    for (const name of fs.readdirSync(dir).filter(value => value.endsWith('.json'))) {
+      try {
+        const journal = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+        if (isFinalizedFailedOpenEvidence(previous, journal, AGENT_ADDRESS)) return true;
+      } catch { /* An unreadable journal is not reconciliation evidence. */ }
+    }
+  }
+  return false;
+}
+
 async function autoReconcile(previous, now) {
   if (!previous || !['running', 'pending', 'manual_reconcile_required'].includes(previous.status)) return previous;
+  // A finalized dispatch failure with exact journal proof is conclusive: the open extrinsic
+  // reverted, no channel exists, and only the finalized network fee was charged. Do not let an
+  // unavailable Explorer turn this known-safe case into a permanent manual lock.
+  if (finalizedFailedOpenInRecentJournals(previous)) {
+    const state = { ...previous, status: 'blocked', failureClass: 'dispatch_rejected', reason: 'finalized OfferNonceUsed failed-open reconciled from wallet spend journal; fresh miner offer may be requested', reconciledAt: now, lastAttemptAt: 0, avoidMiners: {} };
+    writeState(state);
+    console.log(JSON.stringify({ status: 'auto_reconciled_failed_open', miner: state.submittedMiner || state.miner, networkFeeOnly: true, routeSearch: 'fresh_multi_miner' }));
+    return state;
+  }
   const channels = await fetchAgentChannels();
   const verdict = canAutoReconcile(previous, channels, now, 45 * 60 * 1000, IGNORED_OPEN_CHANNELS);
   if (!verdict.ok) return previous;

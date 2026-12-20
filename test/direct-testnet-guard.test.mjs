@@ -781,6 +781,13 @@ test('counts actual miner-paid compute, not the full escrow, against the daily s
   assert.equal(settledInferenceSpendRaw({ ...report, settlement: { ...report.settlement, cooperative: false } }), 0n);
 });
 
+test('only treats a reconciled nonce collision as a safe dispatch failure', async () => {
+  const { isVerifiedDispatchFailure } = await import('../direct-testnet-guard.mjs');
+  assert.equal(isVerifiedDispatchFailure('SAFE_DISPATCH_FAILED: every failed open was finalized and no channel was created'), true);
+  assert.equal(isVerifiedDispatchFailure('DISPATCH_FAILED: OfferNonceUsed without finalized evidence'), false);
+  assert.equal(isVerifiedDispatchFailure('OfferNonceUsed'), false);
+});
+
 test('only treats an explicit pre-submit marker as a safe retry after a CLI failure', async () => {
   const { isDefinitelyPreSubmitFailure } = await import('../direct-testnet-guard.mjs');
   assert.equal(isDefinitelyPreSubmitFailure('PRE_SUBMIT: RPC unreachable before wallet preflight; no transaction submitted'), true);
@@ -1063,3 +1070,5 @@ test('fallback FLOPMesh offers are enriched from endpoint directory when primary
   assert.equal(merged.rows[0].recommendedEscrowFlop, '0.55');
   assert.equal(merged.rows[0].endpoint, 'https://m62.flopmesh.com');
 });
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

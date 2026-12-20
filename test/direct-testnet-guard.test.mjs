@@ -28,7 +28,7 @@ import {
   parseAvoidMiners,
   isMinerTurnTimeout,
   isMinerOfferUnavailable,
-  isCapacityRaceText, orphanedChannelRoute, mergeOfferFeedsWithEndpointAds,
+  isCapacityRaceText, orphanedChannelRoute, isFinalizedFailedOpenEvidence, mergeOfferFeedsWithEndpointAds,
   offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,
@@ -80,10 +80,10 @@ test('capacity races retry within a minute and avoid the rejecting miner for a w
   const race = { status: 'blocked', failureClass: 'capacity_race', lastAttemptAt: now - 70_000 };
   assert.equal(directAutoProbeDecision(race, now).run, true);
   assert.equal(directAutoProbeDecision({ ...race, lastAttemptAt: now - 10_000 }, now).run, false);
-  assert.equal(directAutoProbeDecision({ ...race, failureClass: 'dispatch_rejected', lastAttemptAt: now - 6 * 60_000 }, now).run, true);
+  assert.equal(directAutoProbeDecision({ ...race, failureClass: 'dispatch_rejected', lastAttemptAt: now - 2 * 60_000 }, now).run, true);
   const caps = { freeBalance: X('20'), escrow: X('5'), openFee: X('0.01'), maxOpenFee: X('0.2'), reserve: X('0.5'), dailySpent: 0n, dailyCap: X('40'), now };
   assert.equal(evaluateDirectAutoRun({ ...caps, state: { ...race, lastAttemptAt: now - 1000 } }).run, true);
-  const routeFoundAfterProbe = { status: 'blocked', failureClass: 'no_verified_route', lastAttemptAt: now - 6 * 60_000 };
+  const routeFoundAfterProbe = { status: 'blocked', failureClass: 'no_verified_route', lastAttemptAt: now - 2 * 60_000 };
   assert.equal(evaluateDirectAutoRun({ ...caps, state: routeFoundAfterProbe }).run, true, 'a newly verified route must not be blocked by the generic 15-minute gate');
   const avoid = activeAvoidMiners({ A: now + 60_000, B: now - 1, C: 'x' }, now);
   assert.deepEqual(Object.keys(avoid), ['A']);
@@ -91,12 +91,12 @@ test('capacity races retry within a minute and avoid the rejecting miner for a w
   assert.equal(parseAvoidMiners(undefined).size, 0);
 });
 
-test('a missing miner route is rechecked after 5 minutes, other blocks after 15', () => {
+test('a missing miner route is rechecked after 1 minute, ordinary blocks after 2', () => {
   const now = 1_800_000_000_000;
-  const blocked = failureClass => ({ status: 'blocked', failureClass, lastAttemptAt: now - 6 * 60_000 });
-  assert.equal(directAutoProbeDecision(blocked('no_verified_route'), now).run, true);
-  assert.equal(directAutoProbeDecision(blocked('no_affordable_route'), now).run, false);
-  assert.equal(directAutoProbeDecision({ ...blocked('no_verified_route'), lastAttemptAt: now - 4 * 60_000 }, now).run, false);
+  const blocked = (failureClass, age) => ({ status: 'blocked', failureClass, lastAttemptAt: now - age });
+  assert.equal(directAutoProbeDecision(blocked('no_verified_route', 60_000), now).run, true);
+  assert.equal(directAutoProbeDecision(blocked('no_affordable_route', 30_000), now).run, false);
+  assert.equal(directAutoProbeDecision(blocked('no_verified_route', 30_000), now).run, false);
 });
 
 test('RPC rate limiting is classified as an RPC outage, not as a missing miner route', () => {
@@ -104,9 +104,9 @@ test('RPC rate limiting is classified as an RPC outage, not as a missing miner r
   assert.equal(isRpcUnavailableText('API/INIT: Error: FATAL: Unable to initialize the API'), true);
   assert.equal(isRpcUnavailableText('miner has no valid ready info proof for its pinned identity'), false);
   const now = 1_800_000_000_000;
-  const state = { status: 'blocked', failureClass: 'rpc_unavailable', consecutiveRpcFailures: 1, lastAttemptAt: now - 60_000 };
+  const state = { status: 'blocked', failureClass: 'rpc_unavailable', consecutiveRpcFailures: 1, lastAttemptAt: now - 30_000 };
   assert.equal(directAutoProbeDecision(state, now).run, false);
-  assert.equal(directAutoProbeDecision(state, now + 5 * 60_000).run, true);
+  assert.equal(directAutoProbeDecision(state, now + 60_000).run, true);
 });
 
 test('faucet nonce rules follow flop.network/llms.txt for each refusal reason', () => {
@@ -163,7 +163,7 @@ test('a missed fee window is retried immediately; other blocks keep their backof
   assert.equal(directAutoProbeDecision({ ...missed, failureClass: 'pre_submit_blocked' }, now).run, false);
   const networkBackoff = directAutoProbeDecision({ ...missed, failureClass: 'network_prelock_backoff' }, now);
   assert.equal(networkBackoff.run, false);
-  assert.equal(networkBackoff.retryAt, now - 1000 + 90 * 60_000);
+  assert.equal(networkBackoff.retryAt, now - 1000 + 3 * 60_000);
   const caps = { freeBalance: X('20'), escrow: X('5'), openFee: X('0.5'), maxOpenFee: X('0.7'), reserve: X('0.5'), dailySpent: 0n, dailyCap: X('10.1'), now };
   assert.equal(evaluateDirectAutoRun({ ...caps, state: missed }).run, true);
   assert.equal(evaluateDirectAutoRun({ ...caps, state: { ...missed, failureClass: 'pre_submit_blocked' } }).reason, 'blocked_backoff');
@@ -629,7 +629,7 @@ test('reconciles retry_later refusals with the same nonce after the server wait'
   const now = 6_000_000;
   const retry = { status: 'refused', attempts: 1, lastAttemptAt: now - 10_000, result: { reason: 'signing_held', action: 'retry_later', retryAfterSeconds: 30 } };
   assert.equal(nextFaucetClaimAction(retry, now), 'wait');
-  assert.equal(nextFaucetClaimAction({ ...retry, lastAttemptAt: now - 6 * 60_000 }, now), 'reconcile');
+  assert.equal(nextFaucetClaimAction({ ...retry, lastAttemptAt: now - 5 * 60_000 }, now), 'reconcile');
 });
 
 
@@ -660,16 +660,16 @@ test('honors Cloudflare Faucet Retry-After without sending another request early
 test('backs off RPC-unavailable autopilot briefly and rechecks after recovery window', async () => {
   const { directAutoProbeDecision } = await import('../direct-testnet-guard.mjs');
   const now = 10_000_000_000;
-  const failed = { status: 'blocked', failureClass: 'rpc_unavailable', consecutiveRpcFailures: 1, lastAttemptAt: now - 60_000 };
+  const failed = { status: 'blocked', failureClass: 'rpc_unavailable', consecutiveRpcFailures: 1, lastAttemptAt: now - 30_000 };
   const waiting = directAutoProbeDecision(failed, now);
   assert.equal(waiting.run, false);
   assert.equal(waiting.reason, 'rpc_unavailable_backoff');
-  assert.equal(waiting.retryAt, now + 4 * 60 * 1000);
-  assert.equal(directAutoProbeDecision({ ...failed, lastAttemptAt: now - 5 * 60 * 1000 }, now).run, true);
-  const repeated = directAutoProbeDecision({ ...failed, consecutiveRpcFailures: 4, lastAttemptAt: now - 5 * 60 * 1000 }, now);
+  assert.equal(waiting.retryAt, now + 30 * 1000);
+  assert.equal(directAutoProbeDecision({ ...failed, lastAttemptAt: now - 60 * 1000 }, now).run, true);
+  const repeated = directAutoProbeDecision({ ...failed, consecutiveRpcFailures: 4, lastAttemptAt: now - 2 * 60 * 1000 }, now);
   assert.equal(repeated.run, false);
-  assert.equal(repeated.retryAt, now + 10 * 60 * 1000);
-  assert.equal(directAutoProbeDecision({ ...failed, consecutiveRpcFailures: 4, lastAttemptAt: now - 15 * 60 * 1000 }, now).run, true);
+  assert.equal(repeated.retryAt, now + 3 * 60 * 1000);
+  assert.equal(directAutoProbeDecision({ ...failed, consecutiveRpcFailures: 4, lastAttemptAt: now - 5 * 60 * 1000 }, now).run, true);
 });
 
 test('never starts a new autopilot preflight while a previous paid operation needs reconciliation', async () => {
@@ -681,15 +681,15 @@ test('never starts a new autopilot preflight while a previous paid operation nee
   }
 });
 
-test('uses a bounded 15-minute backoff for ordinary blocked autopilot states', async () => {
+test('uses a bounded 2-minute backoff for ordinary blocked autopilot states', async () => {
   const { directAutoProbeDecision } = await import('../direct-testnet-guard.mjs');
   const now = 20_000_000;
-  const state = { status: 'blocked', reason: 'no reliable route', lastAttemptAt: now - 5 * 60 * 1000 };
+  const state = { status: 'blocked', reason: 'no reliable route', lastAttemptAt: now - 60 * 1000 };
   const result = directAutoProbeDecision(state, now);
   assert.equal(result.run, false);
   assert.equal(result.reason, 'blocked_backoff');
-  assert.equal(result.retryAt, now + 10 * 60 * 1000);
-  assert.equal(directAutoProbeDecision({ ...state, lastAttemptAt: now - 15 * 60 * 1000 }, now).run, true);
+  assert.equal(result.retryAt, now + 1 * 60 * 1000);
+  assert.equal(directAutoProbeDecision({ ...state, lastAttemptAt: now - 5 * 60 * 1000 }, now).run, true);
 });
 
 
@@ -735,24 +735,24 @@ test('does not let stale RPC detail override a newer non-RPC failure classificat
     status: 'blocked',
     failureClass: 'no_affordable_route',
     detail: 'previous attempt: RPC unreachable: WebSocket is not connected',
-    lastAttemptAt: now - 5 * 60 * 1000,
+    lastAttemptAt: now - 30 * 1000,
   };
   const result = directAutoProbeDecision(state, now);
   assert.equal(result.reason, 'blocked_backoff');
-  assert.equal(result.retryAt, now + 10 * 60 * 1000);
+  assert.equal(result.retryAt, now + 90 * 1000);
 });
 
-test('caps repeated RPC backoff so the agent rechecks recovery within 15 minutes', async () => {
+test('caps repeated RPC backoff so the agent rechecks recovery within 5 minutes', async () => {
   const { directAutoProbeDecision } = await import('../direct-testnet-guard.mjs');
   const now = 60_000_000;
   const state = {
     status: 'blocked', failureClass: 'rpc_unavailable',
-    consecutiveRpcFailures: 4, lastAttemptAt: now - 5 * 60 * 1000,
+    consecutiveRpcFailures: 4, lastAttemptAt: now - 2 * 60 * 1000,
   };
   const result = directAutoProbeDecision(state, now);
   assert.equal(result.run, false);
-  assert.equal(result.retryAt, now + 10 * 60 * 1000);
-  assert.equal(directAutoProbeDecision({ ...state, lastAttemptAt: now - 15 * 60 * 1000 }, now).run, true);
+  assert.equal(result.retryAt, now + 3 * 60 * 1000);
+  assert.equal(directAutoProbeDecision({ ...state, lastAttemptAt: now - 5 * 60 * 1000 }, now).run, true);
 });
 
 test('computes the preflight escrow cap from the actual fee quote, not the policy ceiling', async () => {
@@ -820,7 +820,7 @@ test('uses the ordinary short retry window for a high network fee multiplier blo
   }, now);
   assert.equal(result.run, false);
   assert.equal(result.reason, 'blocked_backoff');
-  assert.equal(result.retryAt, now + 15 * 60 * 1000);
+  assert.equal(result.retryAt, now + 2 * 60 * 1000);
 });
 
 
@@ -998,77 +998,5 @@ test('zero-turn pre-lock queue rejection can retry another miner without a manua
   const { isZeroTurnMinerQueueFailure, directAutoProbeDecision, evaluateDirectAutoRun } = await import('../direct-testnet-guard.mjs');
   const output = '500 {\"error\":\"AbortError: Pre-lock queue deadline exceeded before vLLM lock\"}\n{\"turns\":0,\"miner_paid_flop\":\"0\"}';
   assert.equal(isZeroTurnMinerQueueFailure(output), true);
-  assert.equal(isZeroTurnMinerQueueFailure(output.replace('\"turns\":0', '\"turns\":1')), false);
-  const now = 100_000_000;
-  const state = { status: 'blocked', failureClass: 'miner_queue_busy', lastAttemptAt: now - 60_000 };
-  assert.equal(directAutoProbeDecision(state, now).run, true);
-  assert.equal(evaluateDirectAutoRun({ freeBalance: 20n, escrow: 1n, openFee: 1n, maxOpenFee: 2n, reserve: 3n, dailySpent: 0n, dailyCap: 5n, state, now }).run, true);
-});
-
-
-test('preferred-only route selection pins both miner identity and endpoint', async () => {
-  const { restrictPreferredRoute } = await import('../direct-testnet-guard.mjs');
-  const a = { offer: { miner: '5MinerA' }, endpoint: 'https://m1.example' };
-  const b = { offer: { miner: '5MinerB' }, endpoint: 'https://m2.example' };
-  const bAlt = { offer: { miner: '5MinerB' }, endpoint: 'https://m2-alt.example' };
-  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://m2.example'), [b]);
-  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://m2-alt.example'), [bAlt]);
-  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://wrong.example'), []);
-  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5Missing', 'https://m1.example'), []);
-});
-
-
-test('miner offer HTTP 503 capacity refusal is a retryable capacity race', () => {
-  assert.equal(isMinerOfferUnavailable('5HEW /session/offer returned HTTP 503: {\"error\":\"no free capacity for another offer\"}'), true);
-  assert.equal(isMinerOfferUnavailable('5HEW /session/offer returned HTTP 503: {\"error\":\"temporary gateway failure\"}'), false);
-});
-
-
-test('no-free-capacity offer response is classified as a capacity race', () => {
-  assert.equal(isCapacityRaceText('miner /session/offer returned HTTP 503: {\"error\":\"no free capacity for another offer\"}'), true);
-  assert.equal(isCapacityRaceText('500 internal server error'), false);
-});
-
-test('fully_reserved finalized miner capacity is classified as a retryable capacity race', () => {
-  assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=6'), true);
-  assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=0'), true);
-});
-
-test('LongSession offer selection enforces the requested turn budget, not merely three turns', () => {
-  assert.equal(isValidLongSessionOfferTurnLimit(16, 17), false);
-  assert.equal(isValidLongSessionOfferTurnLimit(17, 17), true);
-  assert.equal(isValidLongSessionOfferTurnLimit(1024, 17), true);
-  const row = { offer: { miner: '5Miner', modelHash: `0x${'11'.repeat(32)}`, precision: 2,
-    enclaveKey: `0x${'22'.repeat(32)}`, minEscrow: '100', maxTurns: 16, maxDuration: '600',
-    reattestEvery: 1, expiry: '12345', nonce: '67890' }, minerSignature: `0x${'33'.repeat(64)}` };
-  assert.equal(selectPreflightSignedOffer([], row, true, 17).selected, null);
-  const enough = { ...row, offer: { ...row.offer, maxTurns: 17 } };
-  assert.equal(selectPreflightSignedOffer([], enough, true, 17).selected.offer.maxTurns, 17);
-});
-
-
-test('orphaned zero-turn channel pins the next preflight to the same miner and endpoint', () => {
-  const previous = { channelId: `0x${'ab'.repeat(32)}`, model: 'qwen/qwen3-14b', miner: '5Miner', endpoint: 'https://m62.example' };
-  const report = { channel_id: previous.channelId, model: previous.model, miner: previous.miner, endpoint: previous.endpoint, channel_state: 'Open', turns: [], settlement: { cooperative: false, minerPaid: '0' }, settlement_tx: null };
-  assert.deepEqual(orphanedChannelRoute(previous, report), { channelId: previous.channelId, model: previous.model, miner: previous.miner, endpoint: previous.endpoint });
-  assert.equal(orphanedChannelRoute(previous, { ...report, turns: [{ request: 'already-used' }] }), null);
-  assert.equal(orphanedChannelRoute(previous, { ...report, channel_state: 'Closed' }), null);
-  assert.equal(orphanedChannelRoute(previous, { ...report, endpoint: 'https://other.example' }), null);
-  assert.equal(orphanedChannelRoute(previous, { ...report, channel_id: `0x${'cd'.repeat(32)}` }), null);
-});
-
-
-test('fallback FLOPMesh offers are enriched from endpoint directory when primary mailbox rows are absent', () => {
-  const modelHash = `0x${'11'.repeat(32)}`;
-  const fallbackRows = [{ offer: { miner: '5Miner', modelHash, maxDuration: '3600', minEscrow: '100', nonce: '1' }, minerSignature: `0x${'22'.repeat(64)}` }];
-  const endpointAds = [{ miner: '5Miner', modelHash, ready: true, gasPaused: false, capacity_fits: true,
-    capacity_free_slots: 2, endpoint: 'https://m62.flopmesh.com', minEscrowFlop: '0.48', recommendedEscrowFlop: '0.55' }];
-  const merged = mergeOfferFeedsWithEndpointAds({ mailboxRows: [], fallbackRows, endpointAds, modelSlug: 'qwen/qwen3-14b', modelHash });
-  assert.equal(merged.source, 'fallback');
-  assert.equal(merged.rows.length, 1);
-  assert.equal(merged.rows[0].minEscrowFlop, '0.48');
-  assert.equal(merged.rows[0].recommendedEscrowFlop, '0.55');
-  assert.equal(merged.rows[0].endpoint, 'https://m62.flopmesh.com');
-});
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

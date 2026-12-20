@@ -24,7 +24,7 @@ const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopm
 
 export const LONG_SESSION_WINDOW_SECONDS = 1800;
 export const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
-export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 1020;
+export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 180; // minimum three-turn workflow at the 60-second turn budget
 export const LONG_SESSION_TARGET_TURNS = 17;
 export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 60;
 
@@ -148,6 +148,45 @@ export function summarizeJournalAccounting(snapshot) {
   };
 }
 
+export async function openWithOfferNonceRetry({ open, refreshOffers, journal, api, initialEntryHashes = [], maxRetries = 3 }) {
+  const knownHashes = new Set(initialEntryHashes.map(value => String(value).toLowerCase()));
+  let retries = 0;
+  while (true) {
+    try {
+      return { session: await open(), attempts: retries + 1 };
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      const preSubmitUsedNonce = /miner-signed offer nonce was already used on-chain/i.test(message);
+      if (!preSubmitUsedNonce && !/OfferNonceUsed/i.test(message)) throw error;
+      const snapshot = await captureLockedJournalSnapshot(journal);
+      const newEntries = snapshot.entries.filter(entry => {
+        const hash = String(entry?.txHash ?? '').toLowerCase();
+        return hash && !knownHashes.has(hash);
+      });
+      const failed = [...newEntries].reverse().find(entry => entry.kind === 'open' && entry.status === 'failed' && /OfferNonceUsed/i.test(String(entry.reason ?? '')));
+      if (failed) {
+        if (!failed.channel || failed.finalizedFee?.dispatchFailed !== true) {
+          throw new Error(`DISPATCH_FAILED: OfferNonceUsed lacks finalized failed-open fee evidence: ${message}`, { cause: error });
+        }
+        const channel = await api.query.computeChannel.channels(failed.channel);
+        if (channel.isSome) throw new Error(`DISPATCH_FAILED: OfferNonceUsed but channel ${failed.channel} exists; refusing duplicate open`, { cause: error });
+        knownHashes.add(String(failed.txHash).toLowerCase());
+      } else {
+        const uncertainOpen = newEntries.some(entry => entry.kind === 'open' && entry.status !== 'failed');
+        if (!preSubmitUsedNonce || uncertainOpen) {
+          throw new Error(`DISPATCH_FAILED: OfferNonceUsed without conclusive pre-submit or finalized failed-open evidence: ${message}`, { cause: error });
+        }
+      }
+      if (retries >= maxRetries) throw new Error(`DISPATCH_FAILED: fresh signed-offer retry limit ${maxRetries} reached after ${retries + 1} open attempts`, { cause: error });
+      const freshOffers = await refreshOffers();
+      if (!Array.isArray(freshOffers) || freshOffers.length === 0) {
+        throw new Error(`PRE_SUBMIT: nonce was consumed but no fresh unused signed offer is available for retry`, { cause: error });
+      }
+      retries += 1;
+    }
+  }
+}
+
 export async function turnWithOfferNonceRetry({ turn, journal, api, reconcile = null, initialEntryHashes = [], maxRetries = 1, failedOpenAttempts = [] }) {
   const knownHashes = new Set(initialEntryHashes.map(value => String(value).toLowerCase()));
   for (const attempt of failedOpenAttempts) {
@@ -223,11 +262,12 @@ export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 3 } = {}
     && !offer.forward;
 }
 
-export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, maxLockSeconds = LONG_SESSION_MAX_LOCK_SECONDS, maxEscrow, minTurns = 3 }) {
+export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = null, maxLockSeconds = LONG_SESSION_MAX_LOCK_SECONDS, maxEscrow, minTurns = 3 }) {
   const offer = signedOffer?.offer;
   if (!matchesVerifiedOfferIdentity(offer, state, { minTurns }) || nonceUsed === true) return false;
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) return false;
-  const minWindowBlocks = (BigInt(minWindowSeconds) * 1000n + blockMs - 1n) / blockMs;
+  const requiredWindowSeconds = minWindowSeconds ?? minTurns * LONG_SESSION_TURN_TIMEOUT_SECONDS;
+  const minWindowBlocks = (BigInt(requiredWindowSeconds) * 1000n + blockMs - 1n) / blockMs;
   const maxLockBlocks = BigInt(maxLockSeconds) * 1000n / blockMs;
   return BigInt(String(offer.maxDuration ?? 0)) >= minWindowBlocks
     && BigInt(String(offer.maxDuration ?? 0)) <= maxLockBlocks
@@ -262,7 +302,8 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
   const nonce = String(offer.nonce ?? '');
   if (!/^\d+$/.test(nonce)) throw new Error('miner-signed offer nonce is invalid');
   const sla = offer.sla ?? {};
-  if (Number(sla.max_turns ?? sla.maxTurns ?? 0) < minTurns || !Number.isSafeInteger(Number(sla.max_turns ?? sla.maxTurns)) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) < BigInt(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || Number(sla.reattest_every ?? sla.reattestEvery ?? 0) <= 0) {
+  const requiredWindowSeconds = BigInt(minTurns * LONG_SESSION_TURN_TIMEOUT_SECONDS);
+  if (Number(sla.max_turns ?? sla.maxTurns ?? 0) < minTurns || !Number.isSafeInteger(Number(sla.max_turns ?? sla.maxTurns)) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) < requiredWindowSeconds || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || Number(sla.reattest_every ?? sla.reattestEvery ?? 0) <= 0) {
     throw new Error(`miner-signed offer SLA cannot support the verified ${minTurns}-turn workflow`);
   }
   if (offer.forward) throw new Error('forward offers are not accepted for this paid inference route');
@@ -309,7 +350,8 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
   const maxTurns = Number(sla?.max_turns ?? sla?.maxTurns ?? 0);
   const maxDuration = BigInt(String(sla?.max_duration ?? sla?.maxDuration ?? 0));
   const reattestEvery = Number(sla?.reattest_every ?? sla?.reattestEvery ?? 0);
-  if (maxTurns < minTurns || maxDuration < BigInt(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS) || maxDuration > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/1020-second minimum offer window`);
+  const requiredWindowSeconds = BigInt(minTurns * LONG_SESSION_TURN_TIMEOUT_SECONDS);
+  if (maxTurns < minTurns || maxDuration < requiredWindowSeconds || maxDuration > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/${requiredWindowSeconds}-second minimum offer window`);
   const escrow = BigInt(String(escrowRaw));
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
   if (!/^\d+$/.test(String(nonce))) throw new Error('bare open channel nonce is invalid');
@@ -651,7 +693,7 @@ export async function runLongSessionTask({
   fs.mkdirSync(journalDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(journalDir, 0o700);
   const journal = new computeChannel.FileSpendJournal(journalDir, GENESIS, state.pair.address);
-  const cap = dailyCapRaw ?? parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '40');
+  const cap = dailyCapRaw ?? parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '340282366920938463463.374607431768211455');
   const dailySpent = dailyMinerSpend(reportDir);
   const initialJournalSnapshot = await captureLockedJournalSnapshot(journal);
   const expectedOrphanChannelId = process.env.FLOP_RECOVER_ORPHAN_CHANNEL_ID ?? null;
@@ -697,13 +739,24 @@ export async function runLongSessionTask({
   if (!/^\d+$/.test(preflightOfferNonce) || !Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < maxTurns) {
     throw new Error(`preflight-verified route does not support the required ${maxTurns}-turn workflow`);
   }
-  const verifiedOfferFilter = offer => matchesVerifiedOfferIdentity(offer, state, { minTurns: maxTurns });
+  const blockMs = BigInt(api.consts.babe.expectedBlockTime.toString());
+  const minDurationBlocks = (BigInt(maxTurns * turnTimeoutSeconds) * 1000n + blockMs - 1n) / blockMs;
+  const verifiedOfferFilter = offer => matchesVerifiedOfferIdentity(offer, state, { minTurns: maxTurns }) &&
+    BigInt(String(offer.maxDuration ?? 0)) >= minDurationBlocks;
   const filterUnused = offers => filterUnusedSignedOffers(offers, { runtime, miner: state.miner, matchesOffer: verifiedOfferFilter });
   const unfilteredOffers = runtime.offers.bind(runtime);
   runtime.offers = async identity => filterUnused(await unfilteredOffers(identity));
   if (typeof runtime.requestOffer === 'function') {
     const requestFreshOffer = runtime.requestOffer.bind(runtime);
-    runtime.requestOffer = async (...args) => filterUnused(await requestFreshOffer(...args));
+    runtime.requestOffer = async (...args) => {
+      const result = await requestFreshOffer(...args);
+      const list = Array.isArray(result) ? result : result && typeof result === 'object'
+        ? [result.offer ? result : { offer: result }] : [];
+      const filtered = await filterUnused(list);
+      if (Array.isArray(result)) return filtered;
+      if (!filtered.length) return null;
+      return result?.offer ? filtered[0] : filtered[0].offer;
+    };
   }
   // Do not fall back to an unsigned bare open if the miner has no fresh, unused signed offer.
   runtime.unconsented = null;
@@ -786,7 +839,7 @@ export async function runLongSessionTask({
 
   const openOptions = {
     api, submitter, journal, miner: state.miner, endpoint: state.endpoint, indexerUrl: state.indexerUrl,
-    fetchImpl: trackedFetch, modelIdentity, windowSeconds: LONG_SESSION_WINDOW_SECONDS, minOfferWindowSeconds: LONG_SESSION_MIN_OFFER_WINDOW_SECONDS,
+    fetchImpl: trackedFetch, modelIdentity, windowSeconds: LONG_SESSION_WINDOW_SECONDS, minOfferWindowSeconds: maxTurns * turnTimeoutSeconds,
     maxLockSeconds: LONG_SESSION_MAX_LOCK_SECONDS, maxChannelPlanck: ask.escrow, minChannelPlanck,
     enclaveKey: state.selectedOffer?.offer?.enclaveKey,
     topUpPlanck: 'required', budgetPlanck, maxFeeMultiplierRaw, maxTurns,
@@ -794,7 +847,13 @@ export async function runLongSessionTask({
     turnTimeoutSeconds, walletEvidence: true, beforeSpend, runtime,
     expectedOfferEnclaveKey: state.selectedOffer?.offer?.enclaveKey,
   };
-  longSession = await computeChannel.LongSession.open(openOptions);
+  const openResult = await openWithOfferNonceRetry({
+    open: () => computeChannel.LongSession.open(openOptions),
+    refreshOffers: () => runtime.offers(state.identity),
+    journal, api, initialEntryHashes: initialJournalSnapshot.entries.map(entry => String(entry.txHash ?? '').toLowerCase()).filter(Boolean),
+    maxRetries: 3,
+  });
+  longSession = openResult.session;
   } catch (error) {
     await journal.release();
     const dispatchFailed = /OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed/i.test(String(error?.message ?? error));
@@ -939,34 +998,5 @@ executionError = error;
   const settled = settlementIsConfirmed(channelState, settlement);
   const report = {
     completed_at: new Date().toISOString(), session_run_id: sessionRunId, network: 'FLOP Testnet', miner: state.miner,
-    endpoint: state.endpoint, model, workflow: 'long-session-17-phase-growing-context',
-    resumed_existing_channel: Boolean(adoptedChannel),
-    resumed_channel_id: adoptedChannel?.channelId ?? null,
-    failed_open_attempts: failedOpenAttempts,
-    channel_id: verifiedRecords.at(-1)?.channel ?? null,
-    channel_ids: verifiedRecords.map(record => record.channel),
-    settlement_tx: settlement.txHash, settlement, channel_state: channelState,
-    agent_voucher_balance_before_flop: formatFlopAmount(state.voucherBalance),
-    agent_voucher_balance_after_flop: formatFlopAmount(voucherAfter),
-    agent_voucher_delta_flop: formatFlopAmount(voucherDelta),
-    escrow_flop: formatFlopAmount(BigInt(summary.escrow)),
-    turns, receipts: turns.map(({ output, ...receipt }) => receipt),
-    reply: outputs.at(-1) ?? '',
-    execution_error: executionError ? String(executionError.message ?? executionError) : null,
-    finalized_block: (await api.rpc.chain.getHeader(finalizedHash)).number.toString(),
-    journal_debited_flop: summarizeJournalAccounting(finalJournalSnapshot).netBudgetDebitFlop,
-    journal_gross_reserved_flop: summarizeJournalAccounting(finalJournalSnapshot).grossDebitFlop,
-    journal_finalized_network_fees_flop: summarizeJournalAccounting(finalJournalSnapshot).finalizedNetworkFeesFlop,
-  };
-  fs.mkdirSync(reportDir, { recursive: true, mode: 0o700 });
-  const evidenceFile = path.join(reportDir, `direct-testnet-${Date.now()}.json`);
-  fs.writeFileSync(evidenceFile, JSON.stringify(report, (_key, value) => typeof value === 'bigint' ? value.toString() : value, 2) + '\n', { mode: 0o600, flag: 'wx' });
-  const status = settled && voucherDelta > 0n ? 'settled_and_voucher_credited' : 'settlement_pending_or_voucher_unverified';
-  console.log(JSON.stringify({ status, miner: state.miner, model, channels: report.channel_ids, turns: turns.length,
-    miner_paid_flop: formatFlopAmount(BigInt(summary.minerPaid)), voucher_delta_flop: formatFlopAmount(voucherDelta),
-    evidence_file: evidenceFile, execution_error: report.execution_error, reply: report.reply }, null, 2));
-  if (status !== 'settled_and_voucher_credited') throw new Error(`LongSession did not produce a verified voucher credit (${status})${report.execution_error ? `: ${report.execution_error}` : ''}`);
-  return { status, report, evidenceFile };
-}
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

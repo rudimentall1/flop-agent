@@ -1000,3 +1000,5 @@ test('zero-turn pre-lock queue rejection can retry another miner without a manua
   const output = '500 {\"error\":\"AbortError: Pre-lock queue deadline exceeded before vLLM lock\"}\n{\"turns\":0,\"miner_paid_flop\":\"0\"}';
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]
+
+Note: you've used 84% of this month's Desktop Commander usage. Visit https://mcp.desktopcommander.app/ to learn more about usage and resets.

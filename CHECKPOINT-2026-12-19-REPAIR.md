@@ -263,4 +263,32 @@ Regression coverage added for reconciliation-before-retry with pre-existing jour
 
 No new paid attempt was launched during this repair. The existing autopilot state remains `manual_reconcile_required` until its independent stale-state reconciliation confirms the explorer has no non-ignored open channel. All five existing timers remain active; recovery scripts, refund cap, and timer configuration were not changed. No new inference or Agent Voucher credit is claimed.
 
+
+### 2026-12-20 — Remove false manual lock and shorten overlong retry blocks
+
+Production review found that the previous OfferNonceUsed failure had complete, finalized evidence in the wallet spend journal:
+- The failed open transaction was finalized with `dispatchFailed=true`, actual network fee **0.464887311545442293 FLOP**, and no channel creation.
+- The journal channel record explicitly says `closed`, `turns=0`, `never opened`.
+- Autopilot nevertheless stayed in `manual_reconcile_required` because its reconciliation depended on Flopscan/Explorer availability. Explorer HTTP 503 therefore caused a permanent stop despite conclusive local journal evidence.
+
+Changes in production:
+- Added exact journal-based reconciliation requiring matching wallet, Testnet genesis, miner, channel ID, `OfferNonceUsed`, finalized dispatch-failure fee proof, zero turns, and a `never opened` record. It clears only this proven failed-open lock; ambiguous or possibly paid operations remain protected.
+- Removed the permanent avoid-miner entry for the failed nonce case and resumed normal multi-miner route discovery.
+- Reduced miner HTTP cooldowns to 1–2 minutes (maximum 5 minutes); pre-lock queue endpoint/miner-model cooldowns to 2 minutes (maximum 5); global pre-lock backoff from 90 minutes to 3 minutes.
+- Reduced no-route retry to 1 minute, generic blocked retry to 2 minutes, and RPC retry to 1–5 minutes.
+- Cleared 8 legacy 12–24-hour pre-lock endpoint/miner-model quarantines and reset the old global backoff. Historical failure records were preserved.
+- No changes to the five timers, `flop-recover`, `recover-channel.mjs`, or the 0.17 FLOP refund cap.
+
+Regression tests: **156/156 passed** on the production tree.
+
+Live recovery run:
+- The false manual lock was cleared automatically from the finalized spend journal; no Explorer dependency was needed.
+- The agent resumed under the systemd environment with model `qwen/qwen3-14b`.
+- A fresh channel was successfully opened for miner `5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC`, endpoint `https://m58.flopmesh.com`.
+- Open transaction: `0xba30294007f6b6ff3de33587720cb899e49f9be5f2cfa65b3ea210ec4285886b`.
+- Actual channel escrow: **0.45 FLOP**. The `20 FLOP` value passed by autopilot is the maximum channel budget, not the amount locked; the spend journal confirms 0.45 FLOP.
+- At the last checkpoint the channel was Open with zero recorded turns. No miner payment or Agent Voucher credit is claimed yet; wait for cooperative settlement and verify voucher balance delta before marking the paid cycle complete.
+
+GitHub main updated with the production reconciliation, retry policy, quarantine policy, and regression tests. Latest update sequence ends at commit `9381eb011a7bd60ff77dc98534a40c33decb7fb0`.
+
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

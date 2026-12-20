@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, summarizeJournalAccounting, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -336,7 +336,7 @@ test('LongSession retries the first turn after a finalized OfferNonceUsed failur
   let attempts = 0;
   const failedOpenAttempts = [];
   const result = await turnWithOfferNonceRetry({
-    journal, api, initialEntryCount: 0, maxRetries: 1, failedOpenAttempts,
+    journal, api, initialEntryHashes: [], maxRetries: 1, failedOpenAttempts,
     turn: async () => {
       attempts += 1;
       if (attempts === 1) {
@@ -349,14 +349,13 @@ test('LongSession retries the first turn after a finalized OfferNonceUsed failur
   assert.equal(attempts, 2);
   assert.equal(result.result.channelId, '0xsuccessful');
   assert.equal(result.attempts, 2);
-  assert.equal(result.entryCount, 1);
   assert.deepEqual(failedOpenAttempts, [{ channel_id: channelId, tx_hash: '0xfailed', fee_flop: '1.161850947465', reason: 'computeChannel.OfferNonceUsed' }]);
   assert.equal(locked, true, 'the LongSession retains the journal lock while retrying the turn');
 });
 
 test('LongSession never retries OfferNonceUsed when the channel exists or finalized failure evidence is absent', async () => {
   const channelId = `0x${'cd'.repeat(32)}`;
-  const entries = [{ kind: 'open', status: 'failed', channel: channelId, reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '1' } }];
+  const entries = [{ kind: 'open', status: 'failed', channel: channelId, txHash: '0xexisting-failed', reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '1' } }];
   let attempts = 0;
   const journal = { acquire: async () => {}, state: () => ({ channels: [], entries }), budgetDebit: () => 0n, release: async () => {} };
   await assert.rejects(() => turnWithOfferNonceRetry({
@@ -365,6 +364,50 @@ test('LongSession never retries OfferNonceUsed when the channel exists or finali
     turn: async () => { attempts += 1; throw new Error('OfferNonceUsed'); },
   }), /DISPATCH_FAILED: OfferNonceUsed but channel .* exists/);
   assert.equal(attempts, 1);
+});
+
+
+
+test('first-turn OfferNonceUsed is reconciled before retry and ignores pre-existing journal entries', async () => {
+  const oldChannel = `0x${'11'.repeat(32)}`;
+  const failedChannel = `0x${'ab'.repeat(32)}`;
+  const entries = [{ kind: 'open', status: 'failed', channel: oldChannel, txHash: '0xold', reason: 'OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '1', retainedDust: '0', blockHash: `0x${'aa'.repeat(32)}`, index: 1 } }];
+  const journal = { acquire: async () => {}, state: () => ({ channels: [], entries }), budgetDebit: () => 0n, release: async () => {} };
+  const api = { query: { computeChannel: { channels: async id => { assert.equal(id, failedChannel); return { isSome: false }; } } } };
+  let attempts = 0;
+  let reconciliations = 0;
+  const result = await turnWithOfferNonceRetry({
+    journal, api, initialEntryHashes: ['0xold'], maxRetries: 1,
+    reconcile: async () => {
+      reconciliations += 1;
+      const entry = entries.find(item => item.channel === failedChannel);
+      entry.finalizedFee = { dispatchFailed: true, actualFee: '464887311545442293', retainedDust: '0', blockHash: `0x${'bb'.repeat(32)}`, index: 239 };
+    },
+    turn: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        entries.push({ kind: 'open', status: 'failed', channel: failedChannel, txHash: '0xnew', reason: 'computeChannel.OfferNonceUsed' });
+        throw new Error('computeChannel.OfferNonceUsed');
+      }
+      return { channelId: '0xsuccessful', receipt: { gN: 123n } };
+    },
+  });
+  assert.equal(attempts, 2);
+  assert.equal(reconciliations, 1);
+  assert.equal(result.result.channelId, '0xsuccessful');
+});
+
+test('journal accounting separates gross reserved escrow, net budget debit and finalized network fees', () => {
+  const summary = summarizeJournalAccounting({
+    grossDebit: 450000000000000000n,
+    debit: 0n,
+    entries: [{ amount: '450000000000000000', finalizedFee: { actualFee: '464887311545442293', retainedDust: '0' } }],
+  });
+  assert.deepEqual(summary, {
+    grossDebitFlop: '0.45',
+    netBudgetDebitFlop: '0',
+    finalizedNetworkFeesFlop: '0.464887311545442293',
+  });
 });
 
 test('orphaned open zero-compute channel is selected only when wallet, model, miner and verified endpoint all match', async () => {
@@ -511,3 +554,7 @@ test('expired orphan channels are not selected for reattachment', () => {
   assert.equal(orphanChannelHasTimeRemaining({ endBlock: '1682000' }, 1681335n), true);
   assert.equal(orphanChannelHasTimeRemaining({ endBlock: 'invalid' }, 1681335n), false);
 });
+
+
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

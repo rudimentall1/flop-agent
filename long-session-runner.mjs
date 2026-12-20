@@ -157,7 +157,8 @@ export async function openWithOfferNonceRetry({ open, refreshOffers, journal, ap
     } catch (error) {
       const message = String(error?.message ?? error);
       const preSubmitUsedNonce = /miner-signed offer nonce was already used on-chain/i.test(message);
-      if (!preSubmitUsedNonce && !/OfferNonceUsed/i.test(message)) throw error;
+      const noSignedOffer = /runtime has no unconsented open constants to price a bare open|no fresh signed offer|no available signed offer/i.test(message);
+      if (!preSubmitUsedNonce && !noSignedOffer && !/OfferNonceUsed/i.test(message)) throw error;
       const snapshot = await captureLockedJournalSnapshot(journal);
       const newEntries = snapshot.entries.filter(entry => {
         const hash = String(entry?.txHash ?? '').toLowerCase();
@@ -173,15 +174,13 @@ export async function openWithOfferNonceRetry({ open, refreshOffers, journal, ap
         knownHashes.add(String(failed.txHash).toLowerCase());
       } else {
         const uncertainOpen = newEntries.some(entry => entry.kind === 'open' && entry.status !== 'failed');
-        if (!preSubmitUsedNonce || uncertainOpen) {
+        if ((!preSubmitUsedNonce && !noSignedOffer) || uncertainOpen) {
           throw new Error(`DISPATCH_FAILED: OfferNonceUsed without conclusive pre-submit or finalized failed-open evidence: ${message}`, { cause: error });
         }
       }
       if (retries >= maxRetries) throw new Error(`DISPATCH_FAILED: fresh signed-offer retry limit ${maxRetries} reached after ${retries + 1} open attempts`, { cause: error });
       const freshOffers = await refreshOffers();
-      if (!Array.isArray(freshOffers) || freshOffers.length === 0) {
-        throw new Error(`PRE_SUBMIT: nonce was consumed but no fresh unused signed offer is available for retry`, { cause: error });
-      }
+      if (!Array.isArray(freshOffers)) throw new Error('PRE_SUBMIT: signed-offer refresh returned an invalid response', { cause: error });
       retries += 1;
     }
   }
@@ -743,19 +742,23 @@ export async function runLongSessionTask({
   const minDurationBlocks = (BigInt(maxTurns * turnTimeoutSeconds) * 1000n + blockMs - 1n) / blockMs;
   const verifiedOfferFilter = offer => matchesVerifiedOfferIdentity(offer, state, { minTurns: maxTurns }) &&
     BigInt(String(offer.maxDuration ?? 0)) >= minDurationBlocks;
-  const filterUnused = offers => filterUnusedSignedOffers(offers, { runtime, miner: state.miner, matchesOffer: verifiedOfferFilter });
+  const filterUnused = async offers => {
+    const source = Array.isArray(offers) ? offers : [];
+    const normalized = source.filter(item => item && typeof item === 'object').map(item =>
+      item.offer ? { ...item, __flopRawOffer: false } : { offer: item, __flopRawOffer: true });
+    const filtered = await filterUnusedSignedOffers(normalized, { runtime, miner: state.miner, matchesOffer: verifiedOfferFilter });
+    return filtered.map(item => { const { __flopRawOffer, ...rest } = item; return __flopRawOffer ? rest.offer : rest; });
+  };
   const unfilteredOffers = runtime.offers.bind(runtime);
   runtime.offers = async identity => filterUnused(await unfilteredOffers(identity));
   if (typeof runtime.requestOffer === 'function') {
     const requestFreshOffer = runtime.requestOffer.bind(runtime);
     runtime.requestOffer = async (...args) => {
       const result = await requestFreshOffer(...args);
-      const list = Array.isArray(result) ? result : result && typeof result === 'object'
-        ? [result.offer ? result : { offer: result }] : [];
-      const filtered = await filterUnused(list);
-      if (Array.isArray(result)) return filtered;
-      if (!filtered.length) return null;
-      return result?.offer ? filtered[0] : filtered[0].offer;
+      if (Array.isArray(result)) return filterUnused(result);
+      if (!result || typeof result !== 'object') return null;
+      const filtered = await filterUnused([result]);
+      return filtered[0] ?? null;
     };
   }
   // Do not fall back to an unsigned bare open if the miner has no fresh, unused signed offer.
@@ -770,6 +773,15 @@ export async function runLongSessionTask({
         fallbackRuntime ??= await computeChannel.createLongSessionRuntime({ ...runtimeConfig, indexerUrl: FLOPMESH_INDEXER });
         const fallbackOffers = fallbackRuntime.offers.bind(fallbackRuntime);
         runtime.offers = async value => filterUnused(await fallbackOffers(value));
+        if (typeof fallbackRuntime.requestOffer === 'function') {
+          const fallbackRequest = fallbackRuntime.requestOffer.bind(fallbackRuntime);
+          runtime.requestOffer = async (...args) => {
+            const result = await fallbackRequest(...args);
+            if (Array.isArray(result)) return filterUnused(result);
+            if (!result || typeof result !== 'object') return null;
+            return (await filterUnused([result]))[0] ?? null;
+          };
+        }
         return runtime.offers(identity);
       }
     };
@@ -986,17 +998,5 @@ executionError = error;
   const voucherAfter = voucherRaw.isSome ? BigInt(voucherRaw.unwrap().balance.toString()) : 0n;
   const voucherDelta = voucherAfter - state.voucherBalance;
   const channelState = verifiedRecords.length > 0 && verifiedRecords.every(record => record.state === 'closed')
-    ? 'Closed' : verifiedRecords.some(record => record.state === 'open') ? 'Open' : 'Orphaned';
-  const settlement = {
-    cooperative: summary.cooperative,
-    txHash: summary.txHash,
-    txHashes: summary.txHashes,
-    minerPaid: summary.minerPaid,
-    burned: summary.burned,
-    aggregateGn: summary.aggregateGn,
-  };
-  const settled = settlementIsConfirmed(channelState, settlement);
-  const report = {
-    completed_at: new Date().toISOString(), session_run_id: sessionRunId, network: 'FLOP Testnet', miner: state.miner,
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

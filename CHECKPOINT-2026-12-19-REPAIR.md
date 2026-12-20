@@ -247,99 +247,20 @@ The turn wrapper now catches only `OfferNonceUsed`, reads the newly appended fai
 
 This supersedes the earlier draft in this checkpoint that placed the retry around `LongSession.open()`. No paid retry has been launched yet. Validation after moving the retry to the actual first-turn call: **141/141 tests passed**; `node --check` passed. Recovery script hash remains unchanged.
 
-### 2026-12-19 — First-turn setup timeout, reuse the existing escrow, and 90-second turn window
 
-The next LongSession run successfully opened a 0.46-FLOP channel but timed out after 45 seconds before the first request was journaled. Finalized chain state for channel `0x3a6a10747db878a99107bb426990d41b9b651c8a005d59ee9dfa072e53e75f7e`:
+### 2026-12-20 — Reconcile and retry consumed miner offer nonces safely
 
-- Miner `5G6SaGsNyhPjoRNAHAFTDrg1xkgtsn8Nifs9cYvUrZPsCSqJ`, endpoint `https://m62.flopmesh.com`.
-- Channel is still `Open`; escrow `0.46 FLOP`; SLA `maxTurns=1024`, `maxDuration=1800` blocks.
-- `lockedComputeConsumed=0`, `transcriptRef=None`, no request entry in the spend journal, no inference receipt, no miner payment, no voucher mint.
-- The SDK call path is `LongSession.turn -> runTurn -> servable -> buy`; `buy()` opens the channel, then performs `runtime.connect()` before it returns the live ChannelSession. The 45-second turn timeout expired during this setup/connect phase, before `beginRequest()`. The journal consequently marked the channel orphaned even though the chain channel remains open.
+The 06:28 UTC paid attempt failed at the first channel open with `computeChannel.OfferNonceUsed`. The transaction was finalized as dispatch-failed; the channel never opened, no inference turn was served, miner payment was zero, and Agent Voucher delta was zero. The spend journal contains the failed open and finalized fee proof, but the runner inspected it before running the SDK's read-only `LongSession.recover()` reconciliation, so the retry guard incorrectly reported that no finalized evidence existed.
 
-Production changes:
+Fixes deployed in `/opt/flop-agent`:
+- On `OfferNonceUsed`, run `longSession.recover()` first. This reconciles the exact transaction outcome, finalized fee evidence, and channel absence without submitting a transaction.
+- Identify newly failed opens by transaction hash relative to the journal snapshot captured before the session, not by an array-length cursor that can become stale as the SDK reconciles/compacts journal records.
+- Retry the first turn up to two times only after finalized dispatch-failure evidence is persisted and the exact channel is confirmed absent. The next `LongSession.turn()` re-runs offer discovery, filters consumed nonces, and can request a newly signed offer. Any missing evidence, existing channel, or reconciliation error remains fail-closed.
+- Emit `SAFE_DISPATCH_FAILED` only after all retry failures have finalized and each failed channel is confirmed absent. Autopilot treats this marker as a safe dispatch failure only after the explorer independently confirms no non-ignored open channel for the wallet.
+- Correct journal reporting: `journal_debited_flop` now means net budget debit after finalized evidence; separate fields report gross reserved/debited principal and finalized network fees. The SDK's `closeReport.debited` is gross debit and must not be presented as net spend.
 
-- Turn timeout increased from 45 to **90 seconds** in `long-session-runner.mjs`, `direct-testnet.mjs`, and the active systemd drop-in; `systemctl daemon-reload` completed. For 17 turns, the bound is `17 × 90 = 1530` seconds, leaving 270 seconds inside the 1800-second session lock. The 900-second minimum offer window remains greater than the 90-second per-turn timeout.
-- Added strict orphaned-channel discovery and reattachment. It skips legacy orphaned channels whose signed SLA only supports 3 turns. It selects only a channel with the same wallet, model, miner and freshly verified endpoint; a successful open journal entry; zero turns; no request; zero compute consumed; no transcript; matching escrow; and enough remaining channel duration.
-- Reattachment derives the original `SessionKey` from the journaled seed, verifies the on-chain agent key, model hash, measured root, decode policy, precision and enclave, obtains a fresh enclave info proof, reconnects the transport, reconstructs `ChannelSession`, and installs it as `LongSession.live`. This reuses the already locked 0.46 FLOP escrow; it does not open a second channel. If any check or endpoint match fails, the runner refuses to lock more escrow.
-- The adopted channel is removed from the prior-channel exclusion set so its eventual cooperative settlement is included in the report.
+Regression coverage added for reconciliation-before-retry with pre-existing journal entries, hash-based failed-open identification, fail-closed behavior, and gross/net/fee accounting. Full test suite on production tree: **154/154 passed**.
 
-Read-only production check found the 0.46-FLOP channel is the only currently journaled orphaned channel with an SLA large enough for the 17-turn workflow. Older open orphaned channels with `maxTurns=3` are deliberately not adopted by this workflow.
+No new paid attempt was launched during this repair. The existing autopilot state remains `manual_reconcile_required` until its independent stale-state reconciliation confirms the explorer has no non-ignored open channel. All five existing timers remain active; recovery scripts, refund cap, and timer configuration were not changed. No new inference or Agent Voucher credit is claimed.
 
-Validation after these changes: **144/144 tests passed**, including strict candidate selection, reconstruction of a live LongSession from an existing open channel, and normalization of the on-chain `BF16` precision enum to registry precision code `2`. `recover-channel.mjs` remains untouched; refund cap remains 0.17 FLOP. No inference has yet been completed on the 0.46-FLOP channel; reattachment and the 90-second window must still be exercised by the next run.
-
-The channel's storage precision is encoded as `BF16`, while the finalized model registry/offer uses precision code `2`; the reattachment guard normalizes this representation before comparing it. This prevents a false mismatch during adoption.
-
-
-### 2026-12-20 — Fix the second stale LongSession timeout validator
-
-The 90-second setup timeout change from Dec 19 was incomplete: `direct-testnet.mjs` still had an independent startup guard hard-coded to 15–60 seconds and a 780-second total plan budget. This is the exact source of the Dec 20 `no configured model returned a verified direct Testnet route` failure. The runner's own validator had already been changed, so the two guards disagreed.
-
-Corrected the policy coherently rather than leaving a 90-second timeout that could not fit the signed offer duration:
-
-- Per-turn timeout: **60 seconds** (the maximum accepted by the direct preflight and SDK policy).
-- 17-turn execution budget: **1020 seconds**.
-- Signed-offer minimum duration in preflight and reattachment checks: **1020 seconds**, within the existing 1200-second offer ceiling and 1800-second channel lock.
-- Direct preflight and LongSession runner now share the same 60-second timeout and 1020-second budget; systemd drop-in and code defaults agree.
-- Tests explicitly assert the preflight validator, signed-offer window, runner default and systemd value.
-
-Validation: **144/144 tests passed** after this correction. A read-only `direct-status qwen/qwen3-14b` probe was started to confirm a route can now pass preflight; it does not submit a channel-opening transaction. Do not start a second autopilot while that probe is running.
-
-Important: the existing 0.46-FLOP channel is still open with zero compute and no transcript. `LongSession.open()` only initializes the runtime and takes the journal lock; it does not purchase compute. The runner calls the orphan-adoption path before the first turn, and the adoption path must pass all wallet/miner/model/endpoint/enclave checks before reuse. No paid inference or new voucher accrual has yet been confirmed.
-
-
-### 2026-12-20 — Align direct-auto child timeout with route-search budget
-
-A second independent timeout mismatch was found after the 60-second/1020-second plan fix: `FLOP_ROUTE_BUDGET_SECONDS=600` allowed `direct-testnet.mjs` to search up to ten minutes, but `direct-auto.mjs` terminated every `direct-status` child after 120 seconds. This made the configured route budget ineffective and could kill a valid route scan before it finished.
-
-`direct-auto.mjs` now derives `ROUTE_PROBE_TIMEOUT_MS` from the configured route budget plus a 30-second startup margin, with a 120-second floor, and uses it for both normal and escrow-constrained `direct-status` calls. A regression test checks both call paths.
-
-The 06:05 UTC timer run was started with the old parent timeout before this change and must not be mistaken for validation of the new timeout. It is read-only until direct-status returns a verified route; no new channel open is submitted by the preflight itself.
-
-
-### 2026-12-20 — Pin route discovery to an existing zero-turn open channel
-
-Read-only inspection confirmed the orphaned channel `0x3a6a10747db878a99107bb426990d41b9b651c8a005d59ee9dfa072e53e75f7e` is still Open, has exactly 0.46 FLOP escrow, 0 turns, one successful open journal entry, no request records, and matches the prior report's miner `5G6SaGsNyhPjoRNAHAFTDrg1xkgtsn8Nifs9cYvUrZPsCSqJ` and endpoint `https://m62.flopmesh.com`. The strict `findOrphanedOpenChannelCandidate` check returns `candidate: true`.
-
-A further safety gap was identified: `direct-auto` normally allows alternate miners during preflight. If it selected a different miner, LongSession could fail to match the orphan and start a fresh channel, leaving the 0.46 FLOP channel stranded. `direct-auto` now recognizes a prior report only when it is the same channel, still Open, has zero turns, no settlement, and matches the saved model/miner/endpoint; for that recovery attempt only, it pins preflight to that exact miner+endpoint. If that route cannot be verified, it waits rather than opening a second channel. Normal route discovery retains multi-miner failover when no recoverable orphan exists.
-
-The adoption path remains strict and revalidates the live chain channel, session seed/key, wallet, model, measured root, decode policy, precision, enclave proof, and endpoint before reconnecting. No recovery/refund code is changed.
-
-
-### 2026-12-20 — Fail closed if the expected orphan cannot be reattached
-
-Recovery mode now passes the exact orphan channel ID to `direct-ask`, preserves that ID/report in the running state, and sets preferred-only execution for that recovery attempt. Normal runs continue to allow alternate verified miners. Before any turn, `long-session-runner.mjs` requires the candidate channel ID to match the expected orphan; if not, it releases the journal lock and refuses to open a second channel. This closes the remaining path where a mismatched/missing journal candidate could otherwise cause a new escrow while the old channel remains open.
-
-
-Final validation for the Dec 20 recovery hardening: the live read-only orphan-candidate check returned `candidate: true` for channel `0x3a6a10747db878a99107bb426990d41b9b651c8a005d59ee9dfa072e53e75f7e`; chain escrow and journal escrow both equal 0.46 FLOP, the only journal entry is a finalized successful `open`, there are 0 request records, and channel state remains Open. The expected-channel fail-closed guard is covered by regression tests. Full production suite now passes **147/147**.
-
-No new channel has been opened and no inference spend or Agent Voucher delta has been confirmed in this recovery attempt. The next autopilot invocation must first find the exact same miner/endpoint, then reattach the existing channel. If either preflight or adoption cannot verify it, the expected-channel guard prevents a second channel from being opened.
-
-
-### 2026-12-20 — Separate LongSession work window from signed-offer lock ceiling
-
-The recovery-pinned preflight reached the exact previous miner and endpoint, but that miner's signed offer advertised `maxDuration=3600` blocks. The preflight correctly rejected it because one constant was being used for both the desired work window and the maximum permitted signed-offer duration (1800).
-
-Separated the two bounds:
-- Active LongSession work window: **1800 seconds** (`windowSeconds` / `windowBlocks`).
-- Maximum signed-offer/channel lock ceiling: **3600 seconds** (`maxLockSeconds` / `maxLockBlocks`).
-- Minimum offer window for the 17 × 60-second run remains **1020 seconds**.
-
-This accepts the currently advertised 3600-block offer while the agent still targets a bounded 1800-second work window; the SDK and runner continue to require sufficient remaining time and enforce the max lock ceiling. No daily budget, escrow ceiling, fee cap, recovery script, or timer was changed.
-
-
-### 2026-12-20 — Fallback offer feed now uses the endpoint directory
-
-The alternate-miner read-only scan exposed a data-join bug: when the primary mailbox returned HTTP 502, the fallback FLOPMesh offer rows were used without querying `/api/endpoint-ads`. Those rows had signed minimum escrow but lacked the endpoint catalog minimum, so all candidates failed closed with `catalog minEscrowFlop is unavailable`.
-
-Fixed the discovery sequence: query the endpoint directory independently of primary mailbox success, merge primary mailbox offers with ads first, and if needed merge fallback FLOPMesh offers with the same ads. Candidates are still admitted only when the ad is ready, not gas-paused, has positive free slots, matches the on-chain model hash, and supplies an HTTPS endpoint. Catalog and signed minimum escrow are still reconciled by taking the larger value; no missing catalog minimum is bypassed.
-
-Read-only validation against live feeds: primary mailbox returned HTTP 502; endpoint directory returned **432 ready ads**; fallback FLOPMesh returned **57 offers**, all 57 matched ready endpoint ads. A verified route was found for the existing miner `5G6SaGsNyhPjoRNAHAFTDrg1xkgtsn8Nifs9cYvUrZPsCSqJ` at `https://m62.flopmesh.com`: 5 free slots, 74,202 free capacity units, SOFT assurance, endpoint proof VERIFIED, live offer probe HTTP 200, model Qwen3-14B, 0.46 FLOP reconciled minimum escrow, and estimated open fee 0.5056424877 FLOP. The offer nonce was already used, so the paid executor must obtain a fresh offer before opening; no transaction was submitted by this read-only probe.
-
-The voucher balance in this preflight snapshot remained 166.523325682532657762 FLOP. This is route readiness only, not a completed inference or new voucher accrual.
-
-
-### 2026-12-20 — Previous-day orphan is expired; do not reattach it
-
-Cross-day journal loading correctly recovered the old channel record and open tx evidence. Its journaled end block is `1,642,564`, while the finalized chain block in the successful read-only route preflight is `1,681,335`; the channel's duration window has already expired. The chain storage still labels it Open, but the runner cannot safely reconnect to an expired channel.
-
-Added a finalized-height expiry check to orphan candidate selection. An expired or unverifiable end block is not adoptable. For the next paid run, the expired 0.46-FLOP channel is treated as abandoned for inference; it remains untouched for the existing timeout/refund process, and the unchanged 0.17-FLOP refund cap remains in force. The autopilot will return to multi-miner route discovery and may open a fresh channel rather than pinning to the expired one.
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

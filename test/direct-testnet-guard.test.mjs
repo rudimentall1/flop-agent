@@ -28,7 +28,7 @@ import {
   parseAvoidMiners,
   isMinerTurnTimeout,
   isMinerOfferUnavailable,
-  isCapacityRaceText, minerAvoidanceMs, effectiveLongSessionTurnBudget, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, mergeOfferFeedsWithEndpointAds,
+  isCapacityRaceText, minerAvoidanceMs, effectiveLongSessionTurnBudget, isSafePreSubmitNoOpenReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, mergeOfferFeedsWithEndpointAds,
   offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,

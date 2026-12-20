@@ -28,7 +28,7 @@ import {
   parseAvoidMiners,
   isMinerTurnTimeout,
   isMinerOfferUnavailable,
-  isCapacityRaceText, orphanedChannelRoute, isFinalizedFailedOpenEvidence, mergeOfferFeedsWithEndpointAds,
+  isCapacityRaceText, minerAvoidanceMs, orphanedChannelRoute, isFinalizedFailedOpenEvidence, mergeOfferFeedsWithEndpointAds,
   offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,
@@ -1000,3 +1000,5 @@ test('zero-turn pre-lock queue rejection can retry another miner without a manua
   assert.equal(isZeroTurnMinerQueueFailure(output), true);
 
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]
+
+Note: you've used 82% of this month's Desktop Commander usage. Visit https://mcp.desktopcommander.app/ to learn more about usage and resets.

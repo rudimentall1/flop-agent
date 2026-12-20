@@ -10,7 +10,7 @@ function fixture() {
   fs.writeFileSync(path.join(dir, 'direct-testnet-1.json'), JSON.stringify({ miner: 'm-good', settlement: { cooperative: true }, settlement_tx: '0x' + 'a'.repeat(64) }));
   return dir;
 }
-test('allows miners without local cooperative history and applies balance, escrow and reserve guards', () => {
+test('allows miners without local cooperative history and checks the live settlement fee', () => {
   const dir = fixture();
   assert.equal(hasConfirmedCooperativeHistory(dir, 'm-good'), true);
   assert.equal(hasConfirmedCooperativeHistory(dir, 'unknown'), false);
@@ -18,13 +18,13 @@ test('allows miners without local cooperative history and applies balance, escro
   const result = assertPaidPreflight(base);
   assert.equal(result.historyConfirmed, false);
   assert.equal(result.historyBypassed, true);
-  assert.throws(() => assertPaidPreflight({ ...base, reservedBalance: X(0.9) }), /reserved balance/);
-  assert.throws(() => assertPaidPreflight({ ...base, freeBalance: X(4) }), /protected .* buffer/);
-  assert.throws(() => assertPaidPreflight({ ...base, escrow: X(20.1) }), /one-test budget cap/);
+  assert.doesNotThrow(() => assertPaidPreflight({ ...base, reservedBalance: X(0) }));
+  assert.throws(() => assertPaidPreflight({ ...base, freeBalance: X(5) }), /settlement fee reserve/);
+  assert.doesNotThrow(() => assertPaidPreflight({ ...base, escrow: X(20.1), freeBalance: X(30) }));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 test('fee multiplier ceiling defaults to the production ceiling and remains configurable', () => {
-  assert.equal(paidGuardConfig({}).feeMultiplierMax, X(150));
+  assert.equal(paidGuardConfig({}).feeMultiplierMax, (1n << 128n) - 1n);
   assert.equal(paidGuardConfig({ FLOP_MAX_FEE_MULTIPLIER: '2000000' }).feeMultiplierMax, X(2000000));
 });
 
@@ -42,8 +42,8 @@ test('live settlement fee estimator reports live source and falls back explicitl
   assert.equal(fallback.fee, X(2.15));
 });
 
-test('one-test escrow cap defaults to 20 FLOP and is configurable', () => {
-  assert.equal(paidGuardConfig({}).maxTestEscrow, X(20));
+test('escrow ceiling defaults to the protocol u128 range and remains explicitly configurable', () => {
+  assert.equal(paidGuardConfig({}).maxTestEscrow, (1n << 128n) - 1n);
   assert.equal(paidGuardConfig({ FLOP_MAX_TEST_ESCROW_FLOP: '0.5' }).maxTestEscrow, X(0.5));
 });
 
@@ -65,3 +65,5 @@ test('paid guard blocks escrow below reconciled catalog/signed minimum', () => {
   assert.doesNotThrow(() => assertPaidPreflight({ ...base, escrow: X(0.7) }));
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

@@ -89,8 +89,12 @@ function cliMajorMinor(dir) {
 
 test('direct-auto allows the full configured route-search budget plus startup margin', () => {
   assert.match(DIRECT_AUTO, /const ROUTE_PROBE_TIMEOUT_MS = Math.max\(120_000, \(Number\(process\.env\.FLOP_ROUTE_BUDGET_SECONDS \?\? '120'\) \+ 30\) \* 1000\)/);
-  assert.match(DIRECT_AUTO, /runNode\(\['agent\.mjs', 'direct-status', model\], ROUTE_PROBE_TIMEOUT_MS\)/);
-  assert.match(DIRECT_AUTO, /runNode\(\['agent\.mjs', 'direct-status', model, '--max-escrow', formatFlopAmount\(affordableCap\)\], ROUTE_PROBE_TIMEOUT_MS\)/);
+  assert.match(DIRECT_AUTO, /runNode\(\['agent\.mjs', 'direct-status', model\], ROUTE_PROBE_TIMEOUT_MS, routeEnv\)/);
+  assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY: recoveryRoute \? '1' : '0'/);
+  assert.match(DIRECT_AUTO, /FLOP_RECOVER_ORPHAN_CHANNEL_ID: recoveryRoute\?\.channelId \?\? ''/);
+  assert.match(DIRECT_AUTO, /previousOrphanedRoute\(previous\)/);
+  assert.match(DIRECT_AUTO, /recoveryRoute \? \{ channelId: recoveryRoute\.channelId, report: previous\.report, recoveryRoute: true \} : \{\}/);
+  assert.match(DIRECT_AUTO, /formatFlopAmount\(affordableCap\)\], ROUTE_PROBE_TIMEOUT_MS, recoveryRoute \?/);
 });
 
 test('autopilot runs the bounded 17-turn growing-context LongSession and keeps miner failover enabled', () => {
@@ -110,7 +114,7 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
     'LongSession channel lock matches the 1800-second signed offer window ceiling');
   assert.match(DIRECT_TESTNET, /offer\.maxDuration <= maxLongSessionDurationBlocks/,
     'preflight must reject signed offers longer than the 1200-second channel lock');
-  assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY:\s*'0'/,
+  assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY: recoveryRoute \? '1' : '0'/,
     'preflight miner is preferred but other verified miners must remain eligible');
 });
 

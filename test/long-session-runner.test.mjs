@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -438,4 +438,13 @@ test('precision matching normalizes the on-chain BF16 enum to the registry preci
   assert.equal(precisionMatches('BF16', 2), true);
   assert.equal(precisionMatches('BFLOAT16', '2'), true);
   assert.equal(precisionMatches('FP8', 2), false);
+});
+
+
+test('recovery mode refuses to open a second channel when the expected orphan is not safely identified', () => {
+  const id = `0x${'ab'.repeat(32)}`;
+  assert.equal(assertExpectedOrphanChannel({ channelId: id }, id), true);
+  assert.equal(assertExpectedOrphanChannel(null, ''), true);
+  assert.throws(() => assertExpectedOrphanChannel(null, id), /refusing to open another channel/);
+  assert.throws(() => assertExpectedOrphanChannel({ channelId: `0x${'cd'.repeat(32)}` }, id), /refusing to open another channel/);
 });

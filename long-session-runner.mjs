@@ -497,6 +497,16 @@ export async function findOrphanedOpenChannelCandidate({ journalSnapshot, api, s
   return null;
 }
 
+export function assertExpectedOrphanChannel(candidate, expectedChannelId) {
+  const expected = String(expectedChannelId ?? '').trim().toLowerCase();
+  if (!expected) return true;
+  const actual = String(candidate?.channelId ?? '').trim().toLowerCase();
+  if (!actual || actual !== expected) {
+    throw new Error(`PRE_SUBMIT: expected existing open channel ${expected} was not safely identified; refusing to open another channel`);
+  }
+  return true;
+}
+
 export async function adoptOrphanedOpenChannel({ candidate, longSession, journal, runtime, computeChannel, state, modelIdentity, hexToU8a, maxTurns }) {
   if (!candidate) return null;
   const { record } = candidate;
@@ -567,6 +577,12 @@ export async function runLongSessionTask({
   let orphanedOpenCandidate;
   try {
     orphanedOpenCandidate = await findOrphanedOpenChannelCandidate({ journalSnapshot: initialJournalSnapshot, api, state, reportDir, model, maxTurns });
+  } catch (error) {
+    await journal.release();
+    throw error;
+  }
+  try {
+    assertExpectedOrphanChannel(orphanedOpenCandidate, process.env.FLOP_RECOVER_ORPHAN_CHANNEL_ID);
   } catch (error) {
     await journal.release();
     throw error;

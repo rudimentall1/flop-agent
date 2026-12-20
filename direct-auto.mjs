@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -199,10 +199,26 @@ async function networkHeadReference() {
 // The public RPC is load-balanced over nodes that can trail by hundreds of blocks; a stale read showed
 // 0.5 FLOP right after a 19 FLOP grant and the autopilot concluded "no budget". Re-run the read-only
 // status when its finalized block trails the network head. No transaction is involved.
-async function runFreshStatus(model) {
+function previousOrphanedRoute(previous) {
+  try {
+    if (!previous?.report) return null;
+    const reportPath = path.resolve(previous.report);
+    const reportsRoot = path.resolve(REPORT_DIR) + path.sep;
+    if (!reportPath.startsWith(reportsRoot)) return null;
+    const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+    return orphanedChannelRoute(previous, report);
+  } catch { return null; }
+}
+
+async function runFreshStatus(model, recoveryRoute = null) {
+  const routeEnv = recoveryRoute && recoveryRoute.model === model ? {
+    FLOP_PREFERRED_MINER: recoveryRoute.miner,
+    FLOP_PREFERRED_ENDPOINT: recoveryRoute.endpoint,
+    FLOP_PREFERRED_MINER_ONLY: '1',
+  } : {};
   let run;
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    run = await runNode(['agent.mjs', 'direct-status', model], ROUTE_PROBE_TIMEOUT_MS);
+    run = await runNode(['agent.mjs', 'direct-status', model], ROUTE_PROBE_TIMEOUT_MS, routeEnv);
     if (run.code !== 0) return run;
     let parsed;
     try { parsed = latestPreflight(run.stdout); } catch { return run; }
@@ -254,8 +270,10 @@ async function main() {
   let feeMultiplierBlocked = false;
   let observedFeeMultiplier = null;
 
+  const recoveryRoute = previousOrphanedRoute(previous);
+  if (recoveryRoute) console.log(JSON.stringify({ policy: 'orphan_reuse', channelId: recoveryRoute.channelId, miner: recoveryRoute.miner, endpoint: recoveryRoute.endpoint, routeSearch: 'pinned_to_existing_open_channel' }));
   for (const model of MODELS) {
-    let preflightRun = await runFreshStatus(model);
+    let preflightRun = await runFreshStatus(model, recoveryRoute);
     if (preflightRun.code !== 0) {
       failures.push(model + ': ' + (preflightRun.stderr || preflightRun.stdout).slice(-1200));
       continue;
@@ -289,7 +307,7 @@ async function main() {
 
     let minimumEscrow = effectivePreflightEscrow(candidatePreflight.selected_offer);
     if (minimumEscrow > affordableCap) {
-      preflightRun = await runNode(['agent.mjs', 'direct-status', model, '--max-escrow', formatFlopAmount(affordableCap)], ROUTE_PROBE_TIMEOUT_MS);
+      preflightRun = await runNode(['agent.mjs', 'direct-status', model, '--max-escrow', formatFlopAmount(affordableCap)], ROUTE_PROBE_TIMEOUT_MS, recoveryRoute ? { FLOP_PREFERRED_MINER: recoveryRoute.miner, FLOP_PREFERRED_ENDPOINT: recoveryRoute.endpoint, FLOP_PREFERRED_MINER_ONLY: '1' } : {});
       if (preflightRun.code !== 0) {
         failures.push(model + ': no verified route fits affordable escrow ' + formatFlopAmount(affordableCap) + ' FLOP; ' + (preflightRun.stderr || preflightRun.stdout).slice(-900));
         continue;
@@ -473,6 +491,7 @@ async function main() {
     openFeeEstimateFlop: preflight.open_fee_estimate_flop,
     dailySpentBeforeFlop: formatFlopAmount(spent),
     freeBeforeFlop: formatFlopAmount(free),
+    ...(recoveryRoute ? { channelId: recoveryRoute.channelId, report: previous.report, recoveryRoute: true } : {}),
   };
   writeState(running);
 
@@ -485,7 +504,8 @@ async function main() {
     // Prefer the preflight route, but preserve the proven multi-miner fallback on stale or unavailable offers.
     FLOP_PREFERRED_MINER: preflight.miner,
     FLOP_PREFERRED_ENDPOINT: preflight.endpoint,
-    FLOP_PREFERRED_MINER_ONLY: '0',
+    FLOP_PREFERRED_MINER_ONLY: recoveryRoute ? '1' : '0',
+    FLOP_RECOVER_ORPHAN_CHANNEL_ID: recoveryRoute?.channelId ?? '',
   });
   const verified = execution.code === 0 ? latestSuccessfulReport(startedAt - 1000) : null;
   if (verified) {

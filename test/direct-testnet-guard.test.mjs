@@ -28,7 +28,7 @@ import {
   parseAvoidMiners,
   isMinerTurnTimeout,
   isMinerOfferUnavailable,
-  isCapacityRaceText,
+  isCapacityRaceText, orphanedChannelRoute,
   offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,
@@ -1037,4 +1037,15 @@ test('LongSession offer selection enforces the requested turn budget, not merely
   assert.equal(selectPreflightSignedOffer([], row, true, 17).selected, null);
   const enough = { ...row, offer: { ...row.offer, maxTurns: 17 } };
   assert.equal(selectPreflightSignedOffer([], enough, true, 17).selected.offer.maxTurns, 17);
+});
+
+
+test('orphaned zero-turn channel pins the next preflight to the same miner and endpoint', () => {
+  const previous = { channelId: `0x${'ab'.repeat(32)}`, model: 'qwen/qwen3-14b', miner: '5Miner', endpoint: 'https://m62.example' };
+  const report = { channel_id: previous.channelId, model: previous.model, miner: previous.miner, endpoint: previous.endpoint, channel_state: 'Open', turns: [], settlement: { cooperative: false, minerPaid: '0' }, settlement_tx: null };
+  assert.deepEqual(orphanedChannelRoute(previous, report), { channelId: previous.channelId, model: previous.model, miner: previous.miner, endpoint: previous.endpoint });
+  assert.equal(orphanedChannelRoute(previous, { ...report, turns: [{ request: 'already-used' }] }), null);
+  assert.equal(orphanedChannelRoute(previous, { ...report, channel_state: 'Closed' }), null);
+  assert.equal(orphanedChannelRoute(previous, { ...report, endpoint: 'https://other.example' }), null);
+  assert.equal(orphanedChannelRoute(previous, { ...report, channel_id: `0x${'cd'.repeat(32)}` }), null);
 });

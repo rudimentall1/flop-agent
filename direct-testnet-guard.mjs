@@ -507,6 +507,17 @@ const DIRECT_AUTO_NO_ROUTE_RETRY_MS = 5 * 60 * 1000;
 const DIRECT_AUTO_CAPACITY_RACE_RETRY_MS = 60 * 1000;
 
 // Miners that just rejected an open (capacity race, dispatch error) are skipped for a while.
+export function orphanedChannelRoute(previous, report) {
+  const channelId = String(previous?.channelId ?? '').toLowerCase();
+  if (!channelId || !report || String(report.channel_id ?? '').toLowerCase() !== channelId) return null;
+  const turns = Array.isArray(report.turns) ? report.turns.length : Number(report.turns ?? 0);
+  if (report.channel_state !== 'Open' || turns !== 0 || report.settlement?.cooperative === true ||
+      report.settlement_tx || Number(report.settlement?.minerPaid ?? 0) > 0) return null;
+  if (!previous.model || report.model !== previous.model || !previous.miner || report.miner !== previous.miner ||
+      !previous.endpoint || report.endpoint !== previous.endpoint) return null;
+  return { channelId, model: report.model, miner: report.miner, endpoint: report.endpoint };
+}
+
 export function activeAvoidMiners(avoid, now = Date.now()) {
   const active = {};
   for (const [miner, until] of Object.entries(avoid && typeof avoid === 'object' ? avoid : {})) {

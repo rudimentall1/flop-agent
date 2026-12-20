@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -379,14 +382,14 @@ test('orphaned open zero-compute channel is selected only when wallet, model, mi
     modelHash: bytes, lockedComputeConsumed: { toString: () => '0' }, transcriptRef: { isNone: true },
     sla: { maxTurns: { toString: () => '1024' } }, escrow: { toString: () => escrow },
   };
-  const record = { channel: channelId, miner, escrow, sessionSeed: `0x${'11'.repeat(32)}`, state: 'orphaned', turns: 0 };
+  const record = { channel: channelId, miner, escrow, sessionSeed: `0x${'11'.repeat(32)}`, state: 'orphaned', turns: 0, endBlock: '2000' };
   const oldChannelId = `0x${'aa'.repeat(32)}`;
   const oldRecord = { ...record, channel: oldChannelId, miner: '5OldMiner', escrow: '680000000000000000' };
   const oldRawChannel = { ...rawChannel, miner: { toString: () => '5OldMiner' }, escrow: { toString: () => '680000000000000000' }, sla: { maxTurns: { toString: () => '3' } } };
   fs.writeFileSync(path.join(reportDir, 'direct-testnet-100.json'), JSON.stringify({ channel_id: channelId, miner, endpoint: 'https://m62.flopmesh.com', model: 'qwen/qwen3-14b' }));
   const journalSnapshot = { channels: [oldRecord, record], entries: [{ kind: 'open', status: 'succeeded', channel: oldChannelId }, { kind: 'open', status: 'succeeded', channel: channelId }], requests: {} };
   const state = { pair: { address: wallet }, miner, endpoint: 'https://m62.flopmesh.com', identity: { modelHash: bytes } };
-  const api = { query: { computeChannel: { channels: async id => ({ isSome: true, unwrap: () => id === oldChannelId ? oldRawChannel : rawChannel }) } } };
+  const api = { rpc: { chain: { getFinalizedHead: async () => '0xhead', getHeader: async () => ({ number: { toString: () => '1000' } }) } }, query: { computeChannel: { channels: async id => ({ isSome: true, unwrap: () => id === oldChannelId ? oldRawChannel : rawChannel }) } } };
   const candidate = await findOrphanedOpenChannelCandidate({ journalSnapshot, api, state, reportDir, model: 'qwen/qwen3-14b', maxTurns: 17 });
   assert.equal(candidate.record, record);
   assert.equal(candidate.report.endpoint, state.endpoint);
@@ -465,4 +468,46 @@ test('keeps an 1800-second work window while accepting signed offers up to the 3
     maxDuration: 3600n, expiry: 5000n, minEscrow: 10n, nonce: 901n } };
   assert.equal(prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock: 900n, nonceUsed: false,
     blockMs: 1000n, minWindowSeconds: 1020, maxLockSeconds: LONG_SESSION_MAX_LOCK_SECONDS, maxEscrow: 100n, minTurns: 17 }), true);
+});
+
+
+test('orphan recovery merges previous-day channel evidence without charging its debit to today', () => {
+  const channelId = `0x${'ab'.repeat(32)}`;
+  const current = { channels: [], entries: [], requests: {}, debit: 0n };
+  const previous = { channels: [{ channel: channelId, state: 'orphaned', turns: 0 }],
+    entries: [{ kind: 'open', status: 'succeeded', channel: channelId }],
+    requests: { [channelId]: { channel: channelId } }, debit: 990000000000000000n };
+  const merged = mergeOrphanJournalSnapshots(current, [previous]);
+  assert.equal(merged.channels[0].channel, channelId);
+  assert.equal(merged.entries[0].status, 'succeeded');
+  assert.equal(merged.requests[channelId].channel, channelId);
+  assert.equal(merged.debit, 0n, 'previous-day debit must not reduce the current-day spend budget');
+});
+
+
+test('loads only recent prior-day spend journals for the same owner and Testnet genesis', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flop-prior-journals-'));
+  const genesis = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+  const write = (day, name, owner, chain = genesis) => {
+    const dir = path.join(root, day); fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, JSON.stringify({ version: 1, genesis: chain, owner, channels: [{ channel: day }], entries: [], requests: {} }), { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+  };
+  write('2026-12-19', 'spend-a.json', '5Agent');
+  write('2026-12-18', 'spend-b.json', '5Agent');
+  write('2026-12-17', 'spend-c.json', '5Agent');
+  write('2026-12-19', 'spend-wrong-owner.json', '5Other');
+  write('2026-12-19', 'spend-wrong-genesis.json', '5Agent', `0x${'aa'.repeat(32)}`);
+  write('2026-12-20', 'spend-today.json', '5Agent');
+  const snapshots = loadRecentPriorJournalSnapshots(root, new Date('2026-12-20T06:00:00.000Z'), '5Agent');
+  assert.deepEqual(snapshots.map(x => x.channels[0].channel).sort(), ['2026-12-18', '2026-12-19']);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+
+test('expired orphan channels are not selected for reattachment', () => {
+  assert.equal(orphanChannelHasTimeRemaining({ endBlock: '1642564' }, 1681335n), false);
+  assert.equal(orphanChannelHasTimeRemaining({ endBlock: '1682000' }, 1681335n), true);
+  assert.equal(orphanChannelHasTimeRemaining({ endBlock: 'invalid' }, 1681335n), false);
 });

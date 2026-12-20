@@ -80,6 +80,42 @@ export async function captureLockedJournalSnapshot(journal) {
   }
 }
 
+export function mergeOrphanJournalSnapshots(current, previousSnapshots = []) {
+  const channelMap = new Map();
+  for (const snapshot of [...previousSnapshots, current]) {
+    for (const record of snapshot?.channels ?? []) {
+      const id = String(record?.channel ?? '').toLowerCase();
+      if (id) channelMap.set(id, record);
+    }
+  }
+  const entries = [...previousSnapshots.flatMap(snapshot => snapshot?.entries ?? []), ...(current?.entries ?? [])];
+  const requests = Object.assign({}, ...previousSnapshots.map(snapshot => snapshot?.requests ?? {}), current?.requests ?? {});
+  return { channels: [...channelMap.values()], entries, requests, debit: current?.debit ?? 0n };
+}
+
+export function loadRecentPriorJournalSnapshots(journalRoot, now, owner) {
+  if (!fs.existsSync(journalRoot)) return [];
+  const currentDate = new Date(now).toISOString().slice(0, 10);
+  const cutoff = Date.parse(`${currentDate}T00:00:00.000Z`) - 2 * 86_400_000;
+  const snapshots = [];
+  for (const dir of fs.readdirSync(journalRoot, { withFileTypes: true })) {
+    if (!dir.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(dir.name) || dir.name >= currentDate || Date.parse(`${dir.name}T00:00:00.000Z`) < cutoff) continue;
+    const dayDir = path.join(journalRoot, dir.name);
+    for (const entry of fs.readdirSync(dayDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^spend-[a-f0-9]+\.json$/i.test(entry.name)) continue;
+      const filename = path.join(dayDir, entry.name);
+      try {
+        const stat = fs.lstatSync(filename);
+        if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o777) !== 0o600) continue;
+        const saved = JSON.parse(fs.readFileSync(filename, 'utf8'));
+        if (saved.version !== 1 || saved.genesis !== GENESIS || saved.owner !== owner || !Array.isArray(saved.channels)) continue;
+        snapshots.push({ channels: saved.channels, entries: saved.entries ?? [], requests: saved.requests ?? {}, debit: 0n });
+      } catch { /* An unreadable prior-day journal is never trusted for recovery. */ }
+    }
+  }
+  return snapshots;
+}
+
 function asHex(value) {
   if (typeof value === 'string') return value.toLowerCase();
   if (value?.toHex) return value.toHex().toLowerCase();
@@ -462,9 +498,17 @@ export function findReportForChannel(reportDir, channelId) {
   return null;
 }
 
-export async function findOrphanedOpenChannelCandidate({ journalSnapshot, api, state, reportDir, model, maxTurns }) {
-  for (const record of journalSnapshot.channels ?? []) {
-    if (record.state !== 'orphaned' || Number(record.turns ?? 0) !== 0 || !record.channel || !record.sessionSeed) continue;
+export async function findOrphanedOpenChannelCandidate({ journalSnapshot, api, state, reportDir, model, maxTurns, expectedChannelId = null }) {
+  const expectedId = String(expectedChannelId ?? '').toLowerCase();
+  const records = (journalSnapshot.channels ?? []).filter(record =>
+    (!expectedId || String(record.channel ?? '').toLowerCase() === expectedId) &&
+    record.state === 'orphaned' && Number(record.turns ?? 0) === 0 && Boolean(record.channel) && Boolean(record.sessionSeed));
+  if (records.length === 0) return null;
+  const finalizedHash = await api.rpc.chain.getFinalizedHead();
+  const finalizedHeader = await api.rpc.chain.getHeader(finalizedHash);
+  const currentFinalizedBlock = BigInt(finalizedHeader.number.toString());
+  for (const record of records) {
+    if (!orphanChannelHasTimeRemaining(record, currentFinalizedBlock)) continue;
     const stored = await api.query.computeChannel.channels(record.channel);
     if (!stored.isSome) continue;
     const channel = stored.unwrap();
@@ -496,6 +540,11 @@ export async function findOrphanedOpenChannelCandidate({ journalSnapshot, api, s
     return { record, report, channelId: record.channel };
   }
   return null;
+}
+
+export function orphanChannelHasTimeRemaining(record, currentBlock) {
+  try { return BigInt(String(record?.endBlock ?? '0')) > BigInt(currentBlock); }
+  catch { return false; }
 }
 
 export function assertExpectedOrphanChannel(candidate, expectedChannelId) {
@@ -574,10 +623,15 @@ export async function runLongSessionTask({
   const cap = dailyCapRaw ?? parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '40');
   const dailySpent = dailyMinerSpend(reportDir);
   const initialJournalSnapshot = await captureLockedJournalSnapshot(journal);
-  const priorChannelIds = new Set(initialJournalSnapshot.channels.map(record => String(record.channel).toLowerCase()));
+  const expectedOrphanChannelId = process.env.FLOP_RECOVER_ORPHAN_CHANNEL_ID ?? null;
+  const priorSnapshots = expectedOrphanChannelId ? loadRecentPriorJournalSnapshots(journalRoot, now, state.pair.address) : [];
+  const recoveryJournalSnapshot = expectedOrphanChannelId
+    ? mergeOrphanJournalSnapshots(initialJournalSnapshot, priorSnapshots)
+    : initialJournalSnapshot;
+  const priorChannelIds = new Set(recoveryJournalSnapshot.channels.map(record => String(record.channel).toLowerCase()));
   let orphanedOpenCandidate;
   try {
-    orphanedOpenCandidate = await findOrphanedOpenChannelCandidate({ journalSnapshot: initialJournalSnapshot, api, state, reportDir, model, maxTurns });
+    orphanedOpenCandidate = await findOrphanedOpenChannelCandidate({ journalSnapshot: recoveryJournalSnapshot, api, state, reportDir, model, maxTurns, expectedChannelId: expectedOrphanChannelId });
   } catch (error) {
     await journal.release();
     throw error;

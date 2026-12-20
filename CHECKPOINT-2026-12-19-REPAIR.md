@@ -336,3 +336,10 @@ Fixed the discovery sequence: query the endpoint directory independently of prim
 Read-only validation against live feeds: primary mailbox returned HTTP 502; endpoint directory returned **432 ready ads**; fallback FLOPMesh returned **57 offers**, all 57 matched ready endpoint ads. A verified route was found for the existing miner `5G6SaGsNyhPjoRNAHAFTDrg1xkgtsn8Nifs9cYvUrZPsCSqJ` at `https://m62.flopmesh.com`: 5 free slots, 74,202 free capacity units, SOFT assurance, endpoint proof VERIFIED, live offer probe HTTP 200, model Qwen3-14B, 0.46 FLOP reconciled minimum escrow, and estimated open fee 0.5056424877 FLOP. The offer nonce was already used, so the paid executor must obtain a fresh offer before opening; no transaction was submitted by this read-only probe.
 
 The voucher balance in this preflight snapshot remained 166.523325682532657762 FLOP. This is route readiness only, not a completed inference or new voucher accrual.
+
+
+### 2026-12-20 — Previous-day orphan is expired; do not reattach it
+
+Cross-day journal loading correctly recovered the old channel record and open tx evidence. Its journaled end block is `1,642,564`, while the finalized chain block in the successful read-only route preflight is `1,681,335`; the channel's duration window has already expired. The chain storage still labels it Open, but the runner cannot safely reconnect to an expired channel.
+
+Added a finalized-height expiry check to orphan candidate selection. An expired or unverifiable end block is not adoptable. For the next paid run, the expired 0.46-FLOP channel is treated as abandoned for inference; it remains untouched for the existing timeout/refund process, and the unchanged 0.17-FLOP refund cap remains in force. The autopilot will return to multi-miner route discovery and may open a fresh channel rather than pinning to the expired one.

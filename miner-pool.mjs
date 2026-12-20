@@ -24,7 +24,7 @@ const ENDPOINT_BASE_COOLDOWN_MS = 30 * 60_000;
 const PRELOCK_QUARANTINE_BASE_MS = 2 * 60_000;
 const PRELOCK_QUARANTINE_MAX_MS = 5 * 60_000;
 export const PRELOCK_NETWORK_WINDOW_MS = 60 * 60_000;
-export const PRELOCK_NETWORK_BACKOFF_MS = 3 * 60_000;
+export const PRELOCK_NETWORK_BACKOFF_MS = 0;
 const PRELOCK_NETWORK_THRESHOLD = 3;
 const PRELOCK_NETWORK_REASON = 'Pre-lock queue deadline exceeded before vLLM lock';
 
@@ -84,20 +84,13 @@ export function recordPrelockTurnFailure(state, { endpoint, miner, model, now = 
     next.endpoints[endpointKey] = { ...previous, ...entry };
     cooldownUntil = Math.max(cooldownUntil, entry.cooldownUntil);
   }
-  if (key) {
-    const previous = next.minerModels[key] ?? {};
-    const failureCount = Math.max(0, Number(previous.failureCount) || 0) + 1;
-    const cooldownMs = Math.min(PRELOCK_QUARANTINE_MAX_MS, PRELOCK_QUARANTINE_BASE_MS * (2 ** Math.min(failureCount - 1, 1)));
-    const entry = { lastStatus: 500, lastFailureAt: now, cooldownUntil: now + cooldownMs, reason, failureCount, miner: String(miner), model: String(model) };
-    next.minerModels[key] = { ...previous, ...entry };
-    cooldownUntil = Math.max(cooldownUntil, entry.cooldownUntil);
-  }
+  // Queue saturation is endpoint-local. Do not quarantine every endpoint for the miner/model.
   const previousNetwork = next.prelockNetwork ?? {};
   const inWindow = Number(previousNetwork.windowStartedAt) > 0 && now - Number(previousNetwork.windowStartedAt) <= PRELOCK_NETWORK_WINDOW_MS;
   const count = inWindow ? Math.max(0, Number(previousNetwork.count) || 0) + 1 : 1;
   const windowStartedAt = inWindow ? Number(previousNetwork.windowStartedAt) : now;
-  const backoffUntil = count >= PRELOCK_NETWORK_THRESHOLD ? now + PRELOCK_NETWORK_BACKOFF_MS : Number(previousNetwork.backoffUntil) > now ? Number(previousNetwork.backoffUntil) : 0;
-  next.prelockNetwork = { count, windowStartedAt, lastFailureAt: now, backoffUntil, reason: count >= PRELOCK_NETWORK_THRESHOLD ? `network prelock HTTP 500 threshold reached (${count}/${PRELOCK_NETWORK_THRESHOLD})` : PRELOCK_NETWORK_REASON };
+  const backoffUntil = 0; // No global network backoff: one miner's queue must not stop other miners.
+  next.prelockNetwork = { count, windowStartedAt, lastFailureAt: now, backoffUntil, reason: PRELOCK_NETWORK_REASON };
   return { state: next, endpoint: endpointKey, minerModel: key, failureCount: count, backoffUntil, backoffActive: backoffUntil > now, cooldownUntil };
 }
 
@@ -147,7 +140,7 @@ export function quarantineMiner(miner, status, detail = '', { now = Date.now(), 
   return next;
 }
 
-export function scorePoolCandidate({ httpStatus, freeSlots, minEscrow, freeBalance, reserve = 3, reliability = null, reliabilityUnavailable = false, quarantined = false } = {}) {
+export function scorePoolCandidate({ httpStatus, freeSlots, minEscrow, freeBalance, reserve = 0, reliability = null, reliabilityUnavailable = false, quarantined = false } = {}) {
   const slots = Number(freeSlots ?? 0);
   const escrow = Number(minEscrow);
   const balance = Number(freeBalance);
@@ -157,9 +150,9 @@ export function scorePoolCandidate({ httpStatus, freeSlots, minEscrow, freeBalan
   const reliabilityKnown = Number.isFinite(Number(reliability)) && reliability !== null;
   const rel = reliabilityKnown ? Math.max(0, Math.min(1, Number(reliability))) : null;
   const statusPenalty = httpStatus === 503 ? 35 : httpStatus === 500 ? 45 : httpStatus === 400 ? 30 : 0;
-  const reliabilityPenalty = reliabilityKnown ? (1 - rel) * 18 : (reliabilityUnavailable ? 12 : 10);
+  const reliabilityPenalty = 0;
   const score = (httpStatus === 200 ? 60 : 0) + Math.min(Math.max(slots, 0), 30) * 1.5 +
-    (affordable ? 12 : -100) + (reliabilityKnown ? rel * 18 : 0) - reliabilityPenalty - statusPenalty - (quarantined ? 1000 : 0);
+    (affordable ? 12 : -100) - statusPenalty - (quarantined ? 1000 : 0);
   const eligible = httpStatus === 200 && slots > 0 && affordable && !quarantined;
   return { score: Number(score.toFixed(3)), eligible, affordable, affordabilityKnown, reliabilityKnown, reliability: rel, reliabilityPenalty, statusPenalty };
 }

@@ -73,7 +73,7 @@ export async function captureLockedJournalSnapshot(journal) {
   await journal.acquire();
   try {
     const state = journal.state();
-    return { channels: state.channels, entries: state.entries ?? [], requests: state.requests ?? {}, debit: journal.budgetDebit() };
+    return { channels: state.channels, entries: state.entries ?? [], requests: state.requests ?? {}, grossDebit: BigInt(state.debited ?? '0'), debit: journal.budgetDebit() };
   } catch (error) {
     await journal.release();
     throw new Error(`PRE_SUBMIT: spend journal lock/read failed before any channel purchase: ${error.message}`);
@@ -134,20 +134,46 @@ export async function filterUnusedSignedOffers(offers, { runtime, miner, matches
   return unused;
 }
 
-export async function turnWithOfferNonceRetry({ turn, journal, api, initialEntryCount = 0, maxRetries = 1, failedOpenAttempts = [] }) {
-  let entryCursor = initialEntryCount;
+export function summarizeJournalAccounting(snapshot) {
+  const finalizedFees = (snapshot?.entries ?? []).reduce((total, entry) => {
+    const proof = entry?.finalizedFee;
+    if (!proof) return total;
+    return total + BigInt(proof.actualFee ?? '0') + BigInt(proof.retainedDust ?? '0');
+  }, 0n);
+  return {
+    grossDebitFlop: formatFlopAmount(BigInt(snapshot?.grossDebit ?? 0n)),
+    netBudgetDebitFlop: formatFlopAmount(BigInt(snapshot?.debit ?? 0n)),
+    finalizedNetworkFeesFlop: formatFlopAmount(finalizedFees),
+  };
+}
+
+export async function turnWithOfferNonceRetry({ turn, journal, api, reconcile = null, initialEntryHashes = [], maxRetries = 1, failedOpenAttempts = [] }) {
+  const knownHashes = new Set(initialEntryHashes.map(value => String(value).toLowerCase()));
+  for (const attempt of failedOpenAttempts) {
+    if (attempt.tx_hash) knownHashes.add(String(attempt.tx_hash).toLowerCase());
+  }
   let retries = 0;
   while (true) {
     try {
       const result = await turn();
       const snapshot = await captureLockedJournalSnapshot(journal);
-      return { result, entryCount: snapshot.entries.length, attempts: retries + 1 };
+      return { result, attempts: retries + 1 };
     } catch (error) {
       const message = String(error?.message ?? error);
       if (!/OfferNonceUsed/i.test(message)) throw error;
+      // The SDK marks a finalized dispatch failure first; fee proof and channel absence are
+      // persisted by its read-only reconciler. Do that before deciding whether another open is safe.
+      if (typeof reconcile === 'function') {
+        try { await reconcile(); }
+        catch (reconcileError) {
+          throw new Error(`DISPATCH_FAILED: OfferNonceUsed could not be reconciled safely: ${reconcileError.message}`, { cause: error });
+        }
+      }
       const snapshot = await captureLockedJournalSnapshot(journal);
-      const newEntries = snapshot.entries.slice(entryCursor);
-      entryCursor = snapshot.entries.length;
+      const newEntries = snapshot.entries.filter(entry => {
+        const hash = String(entry?.txHash ?? '').toLowerCase();
+        return hash && !knownHashes.has(hash);
+      });
       const failed = [...newEntries].reverse().find(entry => entry.kind === 'open'
         && entry.status === 'failed' && /OfferNonceUsed/i.test(String(entry.reason ?? '')));
       if (!failed?.channel || failed.finalizedFee?.dispatchFailed !== true) {
@@ -157,6 +183,8 @@ export async function turnWithOfferNonceRetry({ turn, journal, api, initialEntry
       if (channel.isSome) {
         throw new Error(`DISPATCH_FAILED: OfferNonceUsed but channel ${failed.channel} exists; manual reconciliation required`, { cause: error });
       }
+      const failedHash = String(failed.txHash ?? '').toLowerCase();
+      if (failedHash) knownHashes.add(failedHash);
       failedOpenAttempts.push({
         channel_id: failed.channel,
         tx_hash: failed.txHash ?? null,
@@ -164,7 +192,7 @@ export async function turnWithOfferNonceRetry({ turn, journal, api, initialEntry
         reason: String(failed.reason),
       });
       if (retries >= maxRetries) {
-        throw new Error(`DISPATCH_FAILED: miner offer nonce was consumed again after ${retries + 1} turn attempts; no channel was created`, { cause: error });
+        throw new Error(`SAFE_DISPATCH_FAILED: miner offer nonce was consumed again after ${retries + 1} turn attempts; every failed open was finalized and no channel was created`, { cause: error });
       }
       retries += 1;
     }
@@ -780,7 +808,8 @@ export async function runLongSessionTask({
       throw new Error(`PRE_SUBMIT: existing open channel could not be safely reattached; no new channel will be opened: ${error.message}`, { cause: error });
     }
   }
-  let journalEntryCursor = (await captureLockedJournalSnapshot(journal)).entries.length;
+  // Capture before LongSession initialization so a first-turn failed open is visible to the nonce retry guard.
+  const initialJournalEntryHashes = initialJournalSnapshot.entries.map(entry => String(entry.txHash ?? '').toLowerCase()).filter(Boolean);
   const taskHash = createHash('sha256').update(`${model}\n${ask.prompt}`).digest('hex');
   const sessionRunId = randomUUID();
   const outputs = [];
@@ -838,10 +867,10 @@ for (let step = 1; step <= maxTurns; step += 1) {
     try {
       const turnAttempt = await turnWithOfferNonceRetry({
         turn: () => longSession.turn(envelope, { requestId }),
-        journal, api, initialEntryCount: journalEntryCursor, maxRetries: 1, failedOpenAttempts,
+        journal, api, reconcile: () => longSession.recover(),
+        initialEntryHashes: initialJournalEntryHashes, maxRetries: 2, failedOpenAttempts,
       });
       result = turnAttempt.result;
-      journalEntryCursor = turnAttempt.entryCount;
       setCachedTemperature(temperatureIdentity, temperature, { ttlMs: temperatureCacheTtlMs });
       preferredTemperature = temperature;
       lastErr = null;
@@ -922,7 +951,9 @@ executionError = error;
     reply: outputs.at(-1) ?? '',
     execution_error: executionError ? String(executionError.message ?? executionError) : null,
     finalized_block: (await api.rpc.chain.getHeader(finalizedHash)).number.toString(),
-    journal_debited_flop: formatFlopAmount(closeReport?.debited ?? finalJournalSnapshot.debit),
+    journal_debited_flop: summarizeJournalAccounting(finalJournalSnapshot).netBudgetDebitFlop,
+    journal_gross_reserved_flop: summarizeJournalAccounting(finalJournalSnapshot).grossDebitFlop,
+    journal_finalized_network_fees_flop: summarizeJournalAccounting(finalJournalSnapshot).finalizedNetworkFeesFlop,
   };
   fs.mkdirSync(reportDir, { recursive: true, mode: 0o700 });
   const evidenceFile = path.join(reportDir, `direct-testnet-${Date.now()}.json`);
@@ -934,3 +965,5 @@ executionError = error;
   if (status !== 'settled_and_voucher_credited') throw new Error(`LongSession did not produce a verified voucher credit (${status})${report.execution_error ? `: ${report.execution_error}` : ''}`);
   return { status, report, evidenceFile };
 }
+
+[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

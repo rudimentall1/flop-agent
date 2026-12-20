@@ -335,4 +335,28 @@ These channels remain under the existing recovery timer; none has been represent
 - Do not declare the agent fully operational until a new session produces inference output, closes cooperatively, records positive miner payment and aggregate G_n, and the same finalized settlement produces a matching positive Agent Voucher balance delta.
 
 
+
+## 2026-12-20 follow-up — signed-offer response normalization and safe pre-submit recovery
+
+The 07:24 UTC attempt selected miner 5D2NVC… / m54.flopmesh.com but did not create a channel: report channel_id=null, channel_ids=[], escrow_flop=0, turns=[], settlement_tx=null. It failed with “runtime has no unconsented open constants to price a bare open”. This was not a paid operation and did not justify a permanent manual-reconciliation lock.
+
+Root cause: the SDK runtime can return signed offers as raw offer objects as well as wrapped {offer: ...} responses. The previous runner passed raw offers to an array filter that expected wrappers, filtering every valid offer out. The requestOffer wrapper also needed to preserve the SDK's single-offer response shape.
+
+Corrections:
+- Normalize raw and wrapped offer objects before filtering unused signed offers, then restore the original response shape.
+- Apply the same filtering to the primary and fallback indexer paths, including requestOffer.
+- Treat “no unconsented open constants” as a bounded refresh/retry condition, not a reason to block the agent.
+- Add a narrowly scoped automatic recovery path for reports that prove no channel, no escrow, no turns, no settlement and a known pre-submit/no-offer error. It clears only that false manual gate and briefly avoids the failing miner.
+- Keep ambiguous submitted transactions fail-closed unless finalized failed-open evidence or exact no-open report evidence proves that no channel/escrow was created.
+
+Validation after these changes: **161/161 tests passed**. Changes are published to GitHub main, including the follow-up commits for initial-open retry, safe pre-submit recovery and offer normalization.
+
+The next autopilot run has not yet been verified. No new inference payment or Agent Voucher increase is claimed until the full settlement evidence chain is present.
+
+## 2026-12-20 — latest runtime status after automatic recovery
+
+At 07:26 UTC the autopilot automatically cleared the 07:24 false manual gate using the report's exact evidence: no channel ID, no channel list, zero escrow, zero turns, no settlement and a known pre-submit no-offer error. It then restarted route discovery without a manual intervention or recovery transaction.
+
+The current process is active and checking Qwen3-14B after Qwen3-4B and Qwen3-1.7B returned no verified route. It has not yet opened another channel. All five timers remain active. No new paid inference or voucher increase is claimed.
+
 [executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

@@ -513,11 +513,29 @@ export function chooseAffordableCandidate(candidates, caps) {
   return null;
 }
 
-const DIRECT_AUTO_BLOCKED_RETRY_MS = 15 * 60 * 1000;
-const DIRECT_AUTO_NO_ROUTE_RETRY_MS = 5 * 60 * 1000;
+const DIRECT_AUTO_BLOCKED_RETRY_MS = 2 * 60 * 1000;
+const DIRECT_AUTO_NO_ROUTE_RETRY_MS = 60 * 1000;
 const DIRECT_AUTO_CAPACITY_RACE_RETRY_MS = 60 * 1000;
 
 // Miners that just rejected an open (capacity race, dispatch error) are skipped for a while.
+export function isFinalizedFailedOpenEvidence(state, journal, owner = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB') {
+  if (!state || state.status !== 'manual_reconcile_required' || !journal || journal.owner !== owner) return false;
+  if (journal.genesis !== '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800') return false;
+  const detail = String(state.detail ?? '');
+  if (!/OfferNonceUsed/i.test(detail) || !/\"turns\"\s*:\s*0/.test(detail) || !/\"voucher_delta_flop\"\s*:\s*\"0\"/.test(detail)) return false;
+  const ids = new Set([...detail.matchAll(/0x[0-9a-fA-F]{64}/g)].map(match => match[0].toLowerCase()));
+  const miner = String(state.submittedMiner ?? state.miner ?? '');
+  if (!miner) return false;
+  return (journal.entries ?? []).some(entry => {
+    const channel = String(entry.channel ?? '').toLowerCase();
+    if (entry.kind !== 'open' || entry.status !== 'failed' || !/OfferNonceUsed/i.test(String(entry.reason ?? '')) ||
+        entry.finalizedFee?.dispatchFailed !== true || BigInt(entry.finalizedFee?.actualFee ?? '0') <= 0n || !ids.has(channel)) return false;
+    const record = (journal.channels ?? []).find(item => String(item.channel ?? '').toLowerCase() === channel);
+    return record && record.miner === miner && String(record.state).toLowerCase() === 'closed' &&
+      Number(record.turns ?? 0) === 0 && /never opened/i.test(String(record.note ?? ''));
+  });
+}
+
 export function orphanedChannelRoute(previous, report) {
   const channelId = String(previous?.channelId ?? '').toLowerCase();
   if (!channelId || !report || String(report.channel_id ?? '').toLowerCase() !== channelId) return null;
@@ -614,8 +632,8 @@ export function normalizeMailboxSignedOffer(row) {
     return null;
   }
 }
-const DIRECT_AUTO_RPC_RETRY_BASE_MS = 5 * 60 * 1000;
-const DIRECT_AUTO_RPC_RETRY_MAX_MS = 15 * 60 * 1000;
+const DIRECT_AUTO_RPC_RETRY_BASE_MS = 60 * 1000;
+const DIRECT_AUTO_RPC_RETRY_MAX_MS = 5 * 60 * 1000;
 
 // RPC-side failures, including Cloudflare rate limiting of the public RPC (HTTP 429), are
 // infrastructure problems and not "no miner has a route"; they get the short RPC retry window.
@@ -676,8 +694,8 @@ export function directAutoProbeDecision(state, now = Date.now()) {
   const lastAttemptAt = Number(state.lastAttemptAt ?? 0);
   if (state.failureClass === 'fee_window_missed') return { run: true, reason: 'fee_window_retry' };
   if (state.failureClass === 'network_prelock_backoff') {
-    const retryAt = lastAttemptAt + 90 * 60_000;
-    return { run: now >= retryAt, reason: now >= retryAt ? 'network_prelock_backoff_elapsed' : 'network_prelock_backoff', failureClass: state.failureClass, retryAfterMs: 90 * 60_000, retryAt };
+    const retryAt = lastAttemptAt + 3 * 60_000;
+    return { run: now >= retryAt, reason: now >= retryAt ? 'network_prelock_backoff_elapsed' : 'network_prelock_backoff', failureClass: state.failureClass, retryAfterMs: 3 * 60_000, retryAt };
   }
 
   if (!Number.isFinite(lastAttemptAt) || lastAttemptAt <= 0) return { run: true, reason: 'missing_retry_timestamp' };

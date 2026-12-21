@@ -998,7 +998,140 @@ test('autonomous route can admit unknown or low reliability when endpoint is liv
 test('zero-turn pre-lock queue rejection can retry another miner without a manual-reconcile dead end', async () => {
   const { isZeroTurnMinerQueueFailure, directAutoProbeDecision, evaluateDirectAutoRun } = await import('../direct-testnet-guard.mjs');
   const output = '500 {\"error\":\"AbortError: Pre-lock queue deadline exceeded before vLLM lock\"}\n{\"turns\":0,\"miner_paid_flop\":\"0\"}';
+  assert.equal(isZeroTurnMinerQueueFailure(output), true);
+  assert.equal(isZeroTurnMinerQueueFailure(output.replace('\"turns\":0', '\"turns\":1')), false);
+  const now = 100_000_000;
+  const state = { status: 'blocked', failureClass: 'miner_queue_busy', lastAttemptAt: now - 60_000 };
+  assert.equal(directAutoProbeDecision(state, now).run, true);
+  assert.equal(evaluateDirectAutoRun({ freeBalance: 20n, escrow: 1n, openFee: 1n, maxOpenFee: 2n, reserve: 3n, dailySpent: 0n, dailyCap: 5n, state, now }).run, true);
+});
 
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]
 
-Note: you've used 84% of this month's Desktop Commander usage. Visit https://mcp.desktopcommander.app/ to learn more about usage and resets.
+test('preferred-only route selection pins both miner identity and endpoint', async () => {
+  const { restrictPreferredRoute } = await import('../direct-testnet-guard.mjs');
+  const a = { offer: { miner: '5MinerA' }, endpoint: 'https://m1.example' };
+  const b = { offer: { miner: '5MinerB' }, endpoint: 'https://m2.example' };
+  const bAlt = { offer: { miner: '5MinerB' }, endpoint: 'https://m2-alt.example' };
+  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://m2.example'), [b]);
+  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://m2-alt.example'), [bAlt]);
+  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5MinerB', 'https://wrong.example'), []);
+  assert.deepEqual(restrictPreferredRoute([a, b, bAlt], '5Missing', 'https://m1.example'), []);
+});
+
+
+test('miner offer HTTP 503 capacity refusal is a retryable capacity race', () => {
+  assert.equal(isMinerOfferUnavailable('5HEW /session/offer returned HTTP 503: {\"error\":\"no free capacity for another offer\"}'), true);
+  assert.equal(isMinerOfferUnavailable('5HEW /session/offer returned HTTP 503: {\"error\":\"temporary gateway failure\"}'), false);
+});
+
+
+test('no-free-capacity offer response is classified as a capacity race', () => {
+  assert.equal(isCapacityRaceText('miner /session/offer returned HTTP 503: {\"error\":\"no free capacity for another offer\"}'), true);
+  assert.equal(isCapacityRaceText('500 internal server error'), false);
+});
+
+test('fully_reserved finalized miner capacity is classified as a retryable capacity race', () => {
+  assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=6'), true);
+  assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=0'), true);
+});
+
+test('LongSession offer selection enforces the requested turn budget, not merely three turns', () => {
+  assert.equal(isValidLongSessionOfferTurnLimit(16, 17), false);
+  assert.equal(isValidLongSessionOfferTurnLimit(17, 17), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(1024, 17), true);
+  const row = { offer: { miner: '5Miner', modelHash: `0x${'11'.repeat(32)}`, precision: 2,
+    enclaveKey: `0x${'22'.repeat(32)}`, minEscrow: '100', maxTurns: 16, maxDuration: '600',
+    reattestEvery: 1, expiry: '12345', nonce: '67890' }, minerSignature: `0x${'33'.repeat(64)}` };
+  assert.equal(selectPreflightSignedOffer([], row, true, 17).selected, null);
+  const enough = { ...row, offer: { ...row.offer, maxTurns: 17 } };
+  assert.equal(selectPreflightSignedOffer([], enough, true, 17).selected.offer.maxTurns, 17);
+});
+
+
+test('only a healthy zero-turn orphan is pinned; timed-out miners are released for failover', () => {
+  const previous = { channelId: `0x${'ab'.repeat(32)}`, model: 'qwen/qwen3-14b', miner: '5Miner', endpoint: 'https://m62.example' };
+  const report = { channel_id: previous.channelId, model: previous.model, miner: previous.miner, endpoint: previous.endpoint, channel_state: 'Open', turns: [], settlement: { cooperative: false, minerPaid: '0' }, settlement_tx: null };
+  assert.deepEqual(orphanedChannelRoute(previous, report), { channelId: previous.channelId, model: previous.model, miner: previous.miner, endpoint: previous.endpoint });
+  assert.equal(orphanedChannelRoute(previous, { ...report, turns: [{ request: 'already-used' }] }), null);
+  assert.equal(orphanedChannelRoute(previous, { ...report, execution_error: 'turn 0 timed out after 60003ms' }), null);
+  assert.equal(orphanedChannelRoute(previous, { ...report, execution_error: 'Pre-lock queue deadline exceeded before vLLM lock' }), null);
+  assert.equal(orphanedChannelRoute(previous, { ...report, channel_state: 'Closed' }), null);
+  assert.equal(orphanedChannelRoute(previous, { ...report, endpoint: 'https://other.example' }), null);
+  assert.equal(orphanedChannelRoute(previous, { ...report, channel_id: `0x${'cd'.repeat(32)}` }), null);
+});
+
+
+test('fallback FLOPMesh offers are enriched from endpoint directory when primary mailbox rows are absent', () => {
+  const modelHash = `0x${'11'.repeat(32)}`;
+  const fallbackRows = [{ offer: { miner: '5Miner', modelHash, maxDuration: '3600', minEscrow: '100', nonce: '1' }, minerSignature: `0x${'22'.repeat(64)}` }];
+  const endpointAds = [{ miner: '5Miner', modelHash, ready: true, gasPaused: false, capacity_fits: true,
+    capacity_free_slots: 2, endpoint: 'https://m62.flopmesh.com', minEscrowFlop: '0.48', recommendedEscrowFlop: '0.55' }];
+  const merged = mergeOfferFeedsWithEndpointAds({ mailboxRows: [], fallbackRows, endpointAds, modelSlug: 'qwen/qwen3-14b', modelHash });
+  assert.equal(merged.source, 'fallback');
+  assert.equal(merged.rows.length, 1);
+  assert.equal(merged.rows[0].minEscrowFlop, '0.48');
+  assert.equal(merged.rows[0].recommendedEscrowFlop, '0.55');
+  assert.equal(merged.rows[0].endpoint, 'https://m62.flopmesh.com');
+});
+
+
+test('a finalized OfferNonceUsed failed-open journal safely clears only the matching manual lock', () => {
+  const channel = '0x' + 'ab'.repeat(32);
+  const owner = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
+  const miner = '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC';
+  const state = { status: 'manual_reconcile_required', miner, submittedMiner: miner, detail: `OfferNonceUsed \"turns\": 0 \"voucher_delta_flop\": \"0\" channel ${channel}` };
+  const journal = { owner, genesis: '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800',
+    entries: [{ kind: 'open', channel, status: 'failed', reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '464887311545442293' } }],
+    channels: [{ channel, miner, state: 'closed', turns: 0, note: 'never opened' }] };
+  assert.equal(isFinalizedFailedOpenEvidence(state, journal, owner), true);
+  assert.equal(isFinalizedFailedOpenEvidence(state, { ...journal, owner: 'wrong' }, owner), false);
+  assert.equal(isFinalizedFailedOpenEvidence(state, { ...journal, entries: [{ ...journal.entries[0], finalizedFee: { dispatchFailed: false, actualFee: '1' } }] }, owner), false);
+  assert.equal(isFinalizedFailedOpenEvidence({ ...state, detail: 'OfferNonceUsed' }, journal, owner), false);
+  assert.equal(isFinalizedFailedOpenEvidence(state, { ...journal, channels: [{ ...journal.channels[0], state: 'open' }] }, owner), false);
+});
+
+
+test('miner avoidance is short and proportional to the actual failure', () => {
+  assert.equal(minerAvoidanceMs({ output: 'Pre-lock queue deadline exceeded before vLLM lock' }), 2 * 60_000);
+  assert.equal(minerAvoidanceMs({ output: 'turn 2 timed out after 60000ms' }), 2 * 60_000);
+  assert.equal(minerAvoidanceMs({ capacityRace: true }), 60_000);
+  assert.equal(minerAvoidanceMs({ output: 'unrelated error' }), 0);
+});
+
+
+test('a finalized orphaned channel with an unsuccessful turn can be ignored while recovery owns it', () => {
+  const channel = '0x' + 'cd'.repeat(32);
+  const owner = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
+  const miner = '5DJRKDKxWGR1ZAHZAsSyBuR7HbZZUFgyz51PhVq9kPmTmZK5';
+  const state = { status: 'manual_reconcile_required', miner, submittedMiner: miner };
+  const journal = { owner, genesis: '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800',
+    channels: [{ channel, miner, state: 'orphaned', turns: 0, note: 'no verified turns to settle; left for timeout refund', claim: { cooperative: false } }],
+    entries: [{ kind: 'open', channel, status: 'succeeded', txHash: '0x' + '12'.repeat(32) }] };
+  assert.equal(isKnownOrphanedOpenEvidence(state, journal, owner), true);
+  assert.equal(isKnownOrphanedOpenEvidence({ ...state, miner: 'other', submittedMiner: 'other' }, journal, owner), false);
+  assert.equal(isKnownOrphanedOpenEvidence({ ...state, submittedMiner: 'old-miner' }, journal, owner), true);
+  assert.equal(isKnownOrphanedOpenEvidence(state, { ...journal, entries: [] }, owner), false);
+  assert.equal(isKnownOrphanedOpenEvidence(state, { ...journal, channels: [{ ...journal.channels[0], claim: { cooperative: true } }] }, owner), false);
+  assert.equal(isKnownOrphanedOpenEvidence(state, { ...journal, owner: 'other' }, owner), false);
+});
+
+
+test('long-session turn budget adapts to the signed offer instead of requiring 17 turns', () => {
+  const base = { targetTurns: 17, offerMaxTurns: 17, offerMaxDuration: 300n, blockMs: 6000n, turnTimeoutSeconds: 60, minTurns: 3 };
+  assert.deepEqual(effectiveLongSessionTurnBudget(base), { maxTurns: 17, durationSeconds: 1800, requiredDurationSeconds: 1020 });
+  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 5, offerMaxDuration: 180n }), { maxTurns: 5, durationSeconds: 1080, requiredDurationSeconds: 300 });
+  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 30n }), { maxTurns: 3, durationSeconds: 180, requiredDurationSeconds: 180 });
+  assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 2 }), null);
+  assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxDuration: 20n }), null);
+});
+
+
+test('a report proving no channel and no escrow can clear a false ambiguous-paid manual gate', () => {
+  const report = { channel_id: null, channel_ids: [], escrow_flop: '0', turns: [], settlement_tx: null, failed_open_attempts: [], execution_error: 'runtime has no unconsented open constants to price a bare open' };
+  assert.equal(isSafePreSubmitNoOpenReport(report), true);
+  assert.equal(isSafePreSubmitNoOpenReport({ ...report, channel_id: '0x' + 'ab'.repeat(32) }), false);
+  assert.equal(isSafePreSubmitNoOpenReport({ ...report, escrow_flop: '0.46' }), false);
+  assert.equal(isSafePreSubmitNoOpenReport({ ...report, turns: [{ output: 'x' }] }), false);
+  assert.equal(isSafePreSubmitNoOpenReport({ ...report, settlement_tx: '0x' + 'cd'.repeat(32) }), false);
+  assert.equal(isSafePreSubmitNoOpenReport({ ...report, execution_error: 'unknown failure' }), false);
+});

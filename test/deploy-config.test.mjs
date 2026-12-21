@@ -168,3 +168,18 @@ test('paid preflight escrow ceiling uses the protocol balance type, not a 20-FLO
   assert.match(DIRECT_AUTO, /FLOP_AUTO_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
   assert.match(PAID_GUARD, /FLOP_MAX_TEST_ESCROW_FLOP \?\? '340282366920938463463\.374607431768211455'/);
 });
+
+
+test('autopilot lock contention is a clean skipped run, not a failed service', () => {
+  const lock = readConf('runtime-and-lock.conf');
+  assert.match(lock, /^SuccessExitStatus=75$/m);
+  assert.match(lock, /flock -n -E 75 \/run\/lock\/flop-agent-autopilot\.lock/);
+});
+
+test('urgent channel recovery may pay up to the configured 1.5 FLOP timeout fee', () => {
+  const recoveryDropin = readFileSync(join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-recover.service.d', 'fee-cap.conf'), 'utf8');
+  const recoveryUnit = readFileSync(join(UNITS, 'flop-recover.service'), 'utf8');
+  assert.equal(envValue(recoveryDropin, 'FLOP_RECOVER_MAX_FEE'), '1.5');
+  assert.match(recoveryUnit, /FLOP_RECOVER_MAX_FEE=1\.5/);
+  assert.match(recoveryUnit, /flock -n -E 75/);
+});

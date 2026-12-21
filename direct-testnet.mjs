@@ -396,6 +396,18 @@ async function networkHeadReference() {
   }
 }
 
+const RPC_READ_TIMEOUT_MS = 8_000;
+
+function withRpcReadTimeout(promise, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`RPC read timed out: ${label}`)), RPC_READ_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
   const endpoints = [rpcEndpoint];
   if (readOnly) {
@@ -403,8 +415,8 @@ async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
   }
   const reference = await networkHeadReference();
   let lastError;
-  // SDK 0.17.2 already retries three handshakes within its own timeout. Do not wrap
-  // that in another eight-attempt loop; at most two endpoint/backend attempts are needed.
+  // SDK 0.17.2 performs three handshake attempts inside its 12-second readiness bound.
+  // At most two endpoints/backends are tried here; finalized freshness is checked once per connection.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let api = null;
     try {
@@ -412,20 +424,17 @@ async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
         expectedGenesisHash: GENESIS,
         timeoutMs: 12_000,
       });
-      const bestHeader = await api.rpc.chain.getHeader();
-      const headAge = await blockAgeMs(api, bestHeader.hash);
-      if (headAge !== null && isBlockTimestampStale(Date.now() - headAge, Date.now(), MAX_HEAD_AGE_MS)) {
-        throw new Error(`RPC node is stale: best block ${bestHeader.number.toString()} is ${Math.round(headAge / 1000)}s old`);
+      const finalizedHash = await withRpcReadTimeout(api.rpc.chain.getFinalizedHead(), 'finalized head');
+      const header = await withRpcReadTimeout(api.rpc.chain.getHeader(finalizedHash), 'finalized header');
+      const finalizedAge = await withRpcReadTimeout(blockAgeMs(api, finalizedHash), 'finalized timestamp');
+      const number = Number(header.number.toString());
+      if (finalizedAge !== null && finalizedAge > MAX_FINALIZED_AGE_MS) {
+        throw new Error(`RPC node is stale: finalized block ${number} is ${Math.round(finalizedAge / 1000)}s old`);
       }
-      if (reference !== null) {
-        const head = Number(bestHeader.number.toString());
-        const finalizedHash = await api.rpc.chain.getFinalizedHead();
-        const finalizedNumber = Number((await api.rpc.chain.getHeader(finalizedHash)).number.toString());
-        if (isNodeStale(head, reference, MAX_NODE_LAG_BLOCKS) || isNodeStale(finalizedNumber, reference, MAX_FINALIZED_LAG_BLOCKS)) {
-          throw new Error(`RPC node is stale: head ${head} / finalized ${finalizedNumber} are behind the network head ${reference}`);
-        }
+      if (reference !== null && isNodeStale(number, reference, MAX_FINALIZED_LAG_BLOCKS)) {
+        throw new Error(`RPC node is stale: finalized ${number} trails the network head ${reference}`);
       }
-      return api;
+      return { api, finalizedHash, header };
     } catch (error) {
       lastError = error;
       await api?.disconnect().catch(() => {});
@@ -435,38 +444,13 @@ async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
   throw lastError;
 }
 
-// The load-balanced public RPC may answer different requests from nodes on different heights, so a plain
-// `query.system.account` can return a balance from before a fresh faucet grant. Pin the reads to one
-// finalized hash: a lagging backend does not have that block and errors, which triggers a retry.
-async function readConsistentFinalizedState(api, address) {
-  let lastError;
-  // The endpoint was already checked for freshness by connectWithRetry. One repeat
-  // protects against a transient finalized-state race without multiplying explorer/RPC calls.
-  const reference = await networkHeadReference();
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const finalizedHash = await api.rpc.chain.getFinalizedHead();
-      const header = await api.rpc.chain.getHeader(finalizedHash);
-      const number = Number(header.number.toString());
-      const finalizedAge = await blockAgeMs(api, finalizedHash);
-      if (finalizedAge !== null && finalizedAge > MAX_FINALIZED_AGE_MS) {
-        throw new Error(`RPC node is stale: finalized block ${number} is ${Math.round(finalizedAge / 1000)}s old`);
-      }
-      if (reference !== null && isNodeStale(number, reference, MAX_FINALIZED_LAG_BLOCKS)) {
-        throw new Error(`RPC node is stale: finalized ${number} trails the network head ${reference}`);
-      }
-      const apiAt = await api.at(finalizedHash);
-      const [account, voucherAccount] = await Promise.all([
-        apiAt.query.system.account(address),
-        apiAt.query.assets.account(AGENT_VOUCHER_ASSET_ID, address),
-      ]);
-      return { finalizedHash, header, account, voucherAccount };
-    } catch (error) {
-      lastError = error;
-      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 300));
-    }
-  }
-  throw lastError;
+async function readConsistentFinalizedState(api, address, snapshot) {
+  const apiAt = await api.at(snapshot.finalizedHash);
+  const [account, voucherAccount] = await Promise.all([
+    withRpcReadTimeout(apiAt.query.system.account(address), 'agent balance'),
+    withRpcReadTimeout(apiAt.query.assets.account(AGENT_VOUCHER_ASSET_ID, address), 'Agent voucher balance'),
+  ]);
+  return { account, voucherAccount };
 }
 
 async function connectAndPreflight(model, sdk, { allowInsufficientBalance = false, escrowCap = MAX_ESCROW, rpcEndpoint = WRITE_RPC, feeBudget, readOnly = false } = {}) {
@@ -498,11 +482,12 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
   } catch { /* missing capacity API is refused below */ }
   const { decodeAddress, randomAsU8a } = await import(sdk.polkadot.utilCryptoUrl);
   const { u8aToHex } = await import(sdk.polkadot.utilUrl);
-  const api = await connectWithRetry(connectFlopApi, rpcEndpoint, readOnly);
+  const connection = await connectWithRetry(connectFlopApi, rpcEndpoint, readOnly);
+  const { api, finalizedHash, header } = connection;
   try {
     const genesisHash = api.genesisHash.toHex();
     if (genesisHash.toLowerCase() !== GENESIS.toLowerCase()) throw new Error('FLOP Testnet genesis mismatch');
-    const { finalizedHash, header, account, voucherAccount } = await readConsistentFinalizedState(api, pair.address);
+    const { account, voucherAccount } = await readConsistentFinalizedState(api, pair.address, connection);
     const finalizedBlock = BigInt(header.number.toString());
     const free = BigInt(account.data.free.toString());
     const reserved = BigInt(account.data.reserved.toString());

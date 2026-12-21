@@ -62,5 +62,3 @@ test('prelock queue failures quarantine only the endpoint; they never impose a g
   assert.equal(reset.prelockNetwork.count, 0);
   assert.equal(isPrelockNetworkBackoffActive(reset, 13_001), false);
 });
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

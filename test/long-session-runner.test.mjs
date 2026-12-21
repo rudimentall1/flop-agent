@@ -110,6 +110,7 @@ test('bare open is accepted only when pinned to the preflight-signed miner, mode
   assert.equal(accepted.escrow, 410000000000000000n);
   assert.equal(accepted.signedMinEscrow, 400000000000000000n);
   assert.throws(() => assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 7), { max_turns: 16, max_duration: 900n, reattest_every: 1 }, ...args.slice(8)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 17 }), /17-turn/);
+  assert.equal(assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 7), { max_turns: 13, max_duration: 1160n, reattest_every: 1 }, ...args.slice(8)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 13, turnTimeoutSeconds: 80 }).escrow, 410000000000000000n, 'bare open must use the configured 80-second turn timeout');
   const refreshedBareArgs = [...args.slice(0, 9), 987654321n, args[10]];
   assert.equal(assertBareOpenMatchesVerifiedRoute({ args: refreshedBareArgs, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n }).nonce, '987654321');
   assert.equal(assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 9), 777n, args[10]], state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n }).nonce, '777');
@@ -138,6 +139,8 @@ test('accepts a fresh miner-signed offer only when its miner, model and enclave 
   assert.equal(accepted.escrow, 410000000000000000n);
   assert.equal(accepted.signedMinEscrow, 400000000000000000n);
   assert.throws(() => assertOfferOpenMatchesVerifiedRoute({ args: [{ ...freshOffer, sla: { ...freshOffer.sla, max_turns: 16 } }, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 17 }), /17-turn workflow/);
+  const adaptiveOffer = { ...freshOffer, sla: { max_turns: 13, max_duration: 1160n, reattest_every: 1 } };
+  assert.equal(assertOfferOpenMatchesVerifiedRoute({ args: [adaptiveOffer, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 13, turnTimeoutSeconds: 80 }).nonce, '999', '13 turns at 80 seconds must fit a 1,160-second signed SLA');
   assert.throws(() => assertOfferOpenMatchesVerifiedRoute({ args: [{ ...freshOffer, enclave_key: bytes(9) }, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n }), /enclave key/);
 });
 

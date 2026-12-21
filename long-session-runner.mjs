@@ -275,7 +275,7 @@ export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock,
     && BigInt(String(offer.minEscrow ?? offer.min_escrow ?? 0)) <= BigInt(maxEscrow);
 }
 
-export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3 }) {
+export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS }) {
   const [offer, minerSignature, measuredRoot, decodePolicyHash, agentKey, escrowRaw, agentSignature] = args ?? [];
   const pinned = state?.selectedOffer?.offer;
   const identity = state?.identity;
@@ -302,7 +302,7 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
   const nonce = String(offer.nonce ?? '');
   if (!/^\d+$/.test(nonce)) throw new Error('miner-signed offer nonce is invalid');
   const sla = offer.sla ?? {};
-  const requiredWindowSeconds = BigInt(minTurns * LONG_SESSION_TURN_TIMEOUT_SECONDS);
+  const requiredWindowSeconds = BigInt(minTurns * turnTimeoutSeconds);
   if (Number(sla.max_turns ?? sla.maxTurns ?? 0) < minTurns || !Number.isSafeInteger(Number(sla.max_turns ?? sla.maxTurns)) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) < requiredWindowSeconds || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || Number(sla.reattest_every ?? sla.reattestEvery ?? 0) <= 0) {
     throw new Error(`miner-signed offer SLA cannot support the verified ${minTurns}-turn workflow`);
   }
@@ -318,7 +318,7 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
   return { escrow, nonce, enclaveKey: asHex(offerEnclaveKey), signedMinEscrow: escrowFloor.signedRaw };
 }
 
-export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3 }) {
+export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS }) {
   const [miner, modelHash, measuredRoot, decodePolicyHash, precision, enclaveKey, agentKey, sla, escrowRaw, nonce] = args ?? [];
   const offer = state?.selectedOffer?.offer;
   const identity = state?.identity;
@@ -350,7 +350,7 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
   const maxTurns = Number(sla?.max_turns ?? sla?.maxTurns ?? 0);
   const maxDuration = BigInt(String(sla?.max_duration ?? sla?.maxDuration ?? 0));
   const reattestEvery = Number(sla?.reattest_every ?? sla?.reattestEvery ?? 0);
-  const requiredWindowSeconds = BigInt(minTurns * LONG_SESSION_TURN_TIMEOUT_SECONDS);
+  const requiredWindowSeconds = BigInt(minTurns * turnTimeoutSeconds);
   if (maxTurns < minTurns || maxDuration < requiredWindowSeconds || maxDuration > BigInt(LONG_SESSION_MAX_LOCK_SECONDS) || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/${requiredWindowSeconds}-second minimum offer window`);
   const escrow = BigInt(String(escrowRaw));
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
@@ -812,7 +812,7 @@ export async function runLongSessionTask({
     if (pallet !== 'computeChannel') throw new Error(`PRE_SUBMIT: long-session refused unexpected spend pallet ${pallet}`);
     try {
     if (method === 'openChannelWithOffer' || method === 'openChannelWithProfiledOffer') {
-      const verified = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns });
+      const verified = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns, turnTimeoutSeconds });
       signedMinEscrowForGuard = verified.signedMinEscrow;
       const used = await api.query.computeChannel.usedOfferNonces(state.miner, verified.nonce);
       if (used.isSome) throw new Error('miner-signed offer nonce was already used on-chain');
@@ -820,7 +820,7 @@ export async function runLongSessionTask({
       const capacityCheck = assessMinerCapacity(capacity);
       if (!capacityCheck.eligible) throw new Error(`long-session miner no longer has verified capacity: ${capacityCheck.reason}`);
     } else if (method === 'openChannel') {
-      const verified = assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns });
+      const verified = assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns, turnTimeoutSeconds });
       signedMinEscrowForGuard = verified.signedMinEscrow;
       const capacity = await state.readMinerCapacity(api, state.miner);
       const capacityCheck = assessMinerCapacity(capacity);

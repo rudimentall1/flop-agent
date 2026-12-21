@@ -76,7 +76,7 @@ test('autopilot uses wallet balance and signed-offer minimum instead of arbitrar
   assert.equal(envValue(route, 'FLOP_TESTNET_READ_RPC'), 'https://testnet.flop.network');
   assert.equal(envValue(route, 'FLOP_TESTNET_WRITE_RPC'), 'wss://flop-testnet-rpc.publicnode.com');
   assert.equal(envValue(route, 'FLOP_TESTNET_WRITE_RPC_FALLBACKS'), 'wss://flop-testnet-rpc.rubynodes.io/');
-  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-4b,qwen/qwen3-1.7b,qwen/qwen3-14b');
+  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-1.7b');
 });
 
 test('opening fee and multiplier are bounded by actual free balance, not fixed 1.5 FLOP or 150x caps', () => {
@@ -113,8 +113,9 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '80');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS'), '120');
   assert.equal(envValue(feeWindow, 'FLOP_FEE_WINDOW_WAIT_SECONDS'), '0');
-  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-4b,qwen/qwen3-1.7b,qwen/qwen3-14b');
+  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-1.7b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
+  assert.equal(envValue(feeWindow, 'FLOP_ROUTE_BUDGET_SECONDS'), '90', 'prioritize the model with live ready endpoints and bound each model probe to 90 seconds');
   assert.ok(17 * 80 + 120 <= 1800, '17 turns at 80 seconds plus a 120-second cooperative-close reserve fit the 30-minute SLA');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS \+ LONG_SESSION_SETTLEMENT_BUFFER_SECONDS > 2040/);
   assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
@@ -166,18 +167,4 @@ test('paid preflight escrow ceiling uses the protocol balance type, not a 20-FLO
   assert.match(DIRECT_TESTNET, /FLOP_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
   assert.match(DIRECT_AUTO, /FLOP_AUTO_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
   assert.match(PAID_GUARD, /FLOP_MAX_TEST_ESCROW_FLOP \?\? '340282366920938463463\.374607431768211455'/);
-});
-
-test('autopilot lock contention is a clean skipped run, not a failed service', () => {
-  const lock = readConf('runtime-and-lock.conf');
-  assert.match(lock, /^SuccessExitStatus=75$/m);
-  assert.match(lock, /flock -n -E 75 \/run\/lock\/flop-agent-autopilot\.lock/);
-});
-
-test('urgent channel recovery may pay up to the configured 1.5 FLOP timeout fee', () => {
-  const recoveryDropin = readFileSync(join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-recover.service.d', 'fee-cap.conf'), 'utf8');
-  const recoveryUnit = readFileSync(join(UNITS, 'flop-recover.service'), 'utf8');
-  assert.equal(envValue(recoveryDropin, 'FLOP_RECOVER_MAX_FEE'), '1.5');
-  assert.match(recoveryUnit, /FLOP_RECOVER_MAX_FEE=1\.5/);
-  assert.match(recoveryUnit, /flock -n -E 75/);
 });

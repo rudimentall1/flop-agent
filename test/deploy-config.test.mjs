@@ -11,6 +11,7 @@ const DIRECT_AUTO = readFileSync(join(HERE, '..', 'direct-auto.mjs'), 'utf8');
 const AGENT = readFileSync(join(HERE, '..', 'agent.mjs'), 'utf8');
 const LEGACY_FEE_WINDOW = readFileSync(join(HERE, '..', 'deploy', 'systemd', 'dropin', 'fee-window.conf'), 'utf8');
 const DIRECT_TESTNET = readFileSync(join(HERE, '..', 'direct-testnet.mjs'), 'utf8');
+const LONG_SESSION_RUNNER = readFileSync(join(HERE, '..', 'long-session-runner.mjs'), 'utf8');
 const PAID_GUARD = readFileSync(join(HERE, '..', 'paid-preflight-guard.mjs'), 'utf8');
 
 function readConf(name) {
@@ -208,8 +209,15 @@ test('autopilot running transition preserves prior safety state instead of dropp
 });
 
 
-test('LongSession preflight obtains and caches an SDK-consumable signed offer before opening', () => {
+test('LongSession preflight fetches an SDK-consumable signed offer before opening', () => {
   assert.match(DIRECT_TESTNET, /sdk_request_offer_start/);
-  assert.match(DIRECT_TESTNET, /runtime\.requestOffer = async/);
+  assert.match(DIRECT_TESTNET, /const originalRequestOffer = runtime\.requestOffer\.bind\(runtime\)/);
   assert.match(DIRECT_TESTNET, /no fresh SDK-signed offer.*refusing a bare open/);
+});
+
+
+test('LongSession open is pinned to the exact fresh POST /session/offer payload', () => {
+  assert.match(LONG_SESSION_RUNNER, /state\.selectedOfferSource === 'sdk-request'/);
+  assert.match(LONG_SESSION_RUNNER, /runtime\.offers = async \(\) => \[\]/);
+  assert.match(LONG_SESSION_RUNNER, /runtime\.requestOffer = async \(\) => \[state\.selectedOffer\]/);
 });

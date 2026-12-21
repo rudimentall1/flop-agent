@@ -182,15 +182,11 @@ export function settlementIsConfirmed(channelState, settlement) {
 }
 
 export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 3, requestedOffers = []) {
-  const sdkOffers = Array.isArray(sdkEligibleOffers) ? sdkEligibleOffers : [];
-  // LongSession.open() can only open from its SDK offer index or a fresh POST /session/offer
-  // response. A mailbox row is a discovery hint, not an offer the SDK can actually consume.
-  if (sdkOffers.length > 0) return { selected: sdkOffers[0], source: 'sdk-indexer' };
-  if (longSessionEnabled && Array.isArray(requestedOffers)) {
-    const requestedSelected = requestedOffers.find(item => isValidLongSessionOfferTurnLimit(item?.offer?.maxTurns, minTurns));
-    if (requestedSelected) return { selected: requestedSelected, source: 'sdk-request' };
-  }
-  return { selected: null, source: null };
+  // For paid LongSession opens, only a fresh miner-signed POST /session/offer response
+  // is accepted. Indexer and mailbox rows are discovery hints, not the open payload.
+  if (!longSessionEnabled || !Array.isArray(requestedOffers)) return { selected: null, source: null };
+  const requestedSelected = requestedOffers.find(item => isValidLongSessionOfferTurnLimit(item?.offer?.maxTurns, minTurns));
+  return requestedSelected ? { selected: requestedSelected, source: 'sdk-request' } : { selected: null, source: null };
 }
 
 export function minerReliabilityScore(stats) {

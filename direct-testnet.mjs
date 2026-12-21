@@ -792,7 +792,8 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           isValidLongSessionOfferTurnLimit(offer.maxTurns, MIN_LONG_SESSION_TURNS)
         ).sort(offerSort);
         let requestedEligibleOffers = [];
-        if (process.env.FLOP_USE_LONG_SESSION === '1' && sdkEligibleOffers.length === 0 && typeof runtime.requestOffer === 'function') {
+        if (process.env.FLOP_USE_LONG_SESSION === '1') {
+          if (typeof runtime.requestOffer !== 'function') { failures.push(`${miner}: SDK runtime has no POST /session/offer method; refusing a bare open`); continue; }
           preflightProgress('sdk_request_offer_start', { miner });
           const originalRequestOffer = runtime.requestOffer.bind(runtime);
           let requestedOffers = [];
@@ -812,17 +813,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
               && isValidLongSessionOfferTurnLimit(offer.maxTurns, MIN_LONG_SESSION_TURNS);
           }).sort(offerSort);
           preflightProgress('sdk_request_offer_done', { miner, count: requestedEligibleOffers.length });
-          if (requestedEligibleOffers.length > 0 && !readOnly) {
-            let cachedRequestedOffers = requestedEligibleOffers;
-            runtime.requestOffer = async () => {
-              if (cachedRequestedOffers !== null) {
-                const cached = cachedRequestedOffers;
-                cachedRequestedOffers = null;
-                return cached;
-              }
-              return originalRequestOffer();
-            };
-          }
         }
         const selectedResult = selectPreflightSignedOffer(sdkEligibleOffers, candidate, process.env.FLOP_USE_LONG_SESSION === '1', MIN_LONG_SESSION_TURNS, requestedEligibleOffers);
         const selected = selectedResult.selected;
@@ -839,18 +829,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         if (selectedNonceUsed) {
           failures.push(`${miner}: selected SDK offer nonce ${selectedNonce} is already used; no transaction submitted`);
           continue;
-        }
-        if (!readOnly) {
-          const originalOffersForOpen = runtime.offers.bind(runtime);
-          let cachedOffersForOpen = offers;
-          runtime.offers = async identityForOpen => {
-            if (cachedOffersForOpen !== null) {
-              const cached = cachedOffersForOpen;
-              cachedOffersForOpen = null;
-              return cached;
-            }
-            return originalOffersForOpen(identityForOpen);
-          };
         }
         const selectedDuration = BigInt(selected.offer.maxDuration);
         if (selectedDuration < runtime.maxDuration || selectedDuration > maxLongSessionDurationBlocks) {

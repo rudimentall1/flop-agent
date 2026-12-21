@@ -965,7 +965,7 @@ test('requires an SDK-indexed or freshly requested signed offer; mailbox hints a
   const oneTurnRequest = { offer: oneTurnRow.offer, minerSignature: new Uint8Array(64) };
   assert.equal(selectPreflightSignedOffer([], oneTurnRow, true, 3, [oneTurnRequest]).selected, null);
   const sdkOffer = { offer: { nonce: 67890n, maxTurns: 3 }, minerSignature: new Uint8Array(64) };
-  assert.equal(selectPreflightSignedOffer([sdkOffer], row, true).selected, sdkOffer);
+  assert.equal(selectPreflightSignedOffer([sdkOffer], row, true).selected, null);
 });
 
 

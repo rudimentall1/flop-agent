@@ -849,6 +849,18 @@ export async function runLongSessionTask({
     };
   }
 
+  // Pin paid LongSession.open() to the exact fresh signed offer verified by preflight.
+  // The SDK's indexer offer list can contain stale/unverifiable rows; do not let it silently
+  // substitute one after preflight. The runtime here is the same one used by the SDK session.
+  if (state.selectedOfferSource === 'sdk-request') {
+    if (!state.selectedOffer?.offer || !state.selectedOffer?.minerSignature) {
+      await journal.release();
+      throw new Error('PRE_SUBMIT: fresh SDK-requested signed offer is missing from the verified route');
+    }
+    runtime.offers = async () => [];
+    runtime.requestOffer = async () => [state.selectedOffer];
+  }
+
   const submitter = new computeChannel.FlopChainSubmitter(api, state.pair, true);
   const originalPrepare = submitter.prepare.bind(submitter);
   submitter.prepare = async (pallet, method, args, ...rest) => {
@@ -925,7 +937,7 @@ export async function runLongSessionTask({
     open: () => computeChannel.LongSession.open(openOptions),
     refreshOffers: () => runtime.offers(state.identity),
     journal, api, initialEntryHashes: initialJournalSnapshot.entries.map(entry => String(entry.txHash ?? '').toLowerCase()).filter(Boolean),
-    maxRetries: 3,
+    maxRetries: state.selectedOfferSource === 'sdk-request' ? 0 : 3,
   });
   longSession = openResult.session;
   } catch (error) {

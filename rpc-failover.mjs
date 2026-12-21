@@ -1,3 +1,5 @@
+import { disconnectApi } from './rpc-cleanup.mjs';
+
 const DEFAULT_RPC_FALLBACKS = 'wss://flop-testnet-rpc.rubynodes.io/';
 
 export function rpcEndpointCandidates(primary, fallbackList = process.env.FLOP_TESTNET_WRITE_RPC_FALLBACKS ?? DEFAULT_RPC_FALLBACKS) {
@@ -13,7 +15,7 @@ export function rpcEndpointCandidates(primary, fallbackList = process.env.FLOP_T
 export async function connectWithRpcFailover(connect, endpoints, options = {}) {
   if (typeof connect !== 'function') throw new TypeError('RPC connector must be a function');
   const candidates = [...new Set((endpoints ?? []).filter(value => /^wss?:\/\//i.test(String(value))))];
-  const { validate, ...connectOptions } = options;
+  const { validate, disconnectTimeoutMs = 2_000, ...connectOptions } = options;
   if (!candidates.length) throw new Error('no valid WebSocket RPC endpoints configured');
   let lastError;
   for (const endpoint of candidates) {
@@ -24,7 +26,7 @@ export async function connectWithRpcFailover(connect, endpoints, options = {}) {
       return api;
     } catch (error) {
       lastError = error;
-      await api?.disconnect?.().catch(() => {});
+      await disconnectApi(api, disconnectTimeoutMs);
       if (/genesis/i.test(String(error?.message ?? error))) throw error;
     }
   }

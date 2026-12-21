@@ -494,3 +494,12 @@ A post-commit integration regression test exposed a property-name mismatch in th
 - Deployed to `/opt/flop-agent`; source hashes match `/opt/flop-agent-gitwork`. Full supported `npm test`: **174/174 passed**.
 - All five FLOP timers remain active. The autopilot restarted at 09:53:26 UTC and its Qwen3-14B read-only `direct-status` probe was still actively processing at the last check (about 1m36s); no paid channel-opening transaction was submitted by this fix. Live route completion, cooperative settlement, and Agent Voucher delta remain unverified.
 - GitHub `main` contains the code and regression test through commit `ba5b88b`.
+
+## 2026-12-21 — bounded RPC failover cleanup
+
+- Root cause of the long pre-submit hang: `connectWithRpcFailover()` awaited `api.disconnect()` without a deadline after an endpoint connected but failed validation. A dead WebSocket close handshake could therefore hold `direct-ask` and the shared autopilot lock indefinitely before LongSession journal/open/turn activity.
+- Replaced that unbounded close with the shared `disconnectApi()` helper (2s default); the timeout is an internal cleanup bound and is not passed into the SDK connector options. Failover still advances only after a connection/validation failure; no retry is introduced after transaction submission.
+- Added regression test proving a never-resolving disconnect does not block failover to the next endpoint.
+- The stuck pre-submit child was terminated after confirming no journal update/open record was created during this attempt; no paid transaction was submitted by that run. All five timers remain active.
+- Full suite: 176/176 passed.
+- This fixes the identified unbounded cleanup path; a successful paid inference/settlement/voucher increase is still not established and must be verified separately.

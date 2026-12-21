@@ -40,3 +40,19 @@ test('RPC failover releases a connected but stale backend before using the next 
   assert.deepEqual(tried, ['wss://stale.example', 'wss://fresh.example']);
   assert.deepEqual(disconnected, ['wss://stale.example']);
 });
+
+test('RPC failover does not hang while closing a failed WebSocket', async () => {
+  const tried = [];
+  const started = Date.now();
+  const result = await connectWithRpcFailover(async endpoint => {
+    tried.push(endpoint);
+    if (endpoint.includes('primary')) return { disconnect: () => new Promise(() => {}) };
+    return { endpoint };
+  }, ['wss://primary.example', 'wss://backup.example'], {
+    validate: async (_api, endpoint) => { if (endpoint.includes('primary')) throw new Error('stale finalized head'); },
+    disconnectTimeoutMs: 15,
+  });
+  assert.equal(result.endpoint, 'wss://backup.example');
+  assert.deepEqual(tried, ['wss://primary.example', 'wss://backup.example']);
+  assert.ok(Date.now() - started < 250);
+});

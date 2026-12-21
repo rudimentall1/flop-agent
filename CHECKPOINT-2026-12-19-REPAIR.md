@@ -395,3 +395,9 @@ Validation remains 161/161 tests passed. This newest preflight-offer injection i
 - The same finalized hash/header is passed into balance verification; native balance and Agent voucher balance are read in parallel at that exact hash. Removed the second network-head lookup and repeated eight-attempt finalized-state loop. If the bounded reads fail, preflight fails before any channel-open transaction.
 - This preserves the essential checks: expected genesis, fresh finalized state, network-head lag, both wallet balances, and all later signed-offer/endpoint/model/assurance checks.
 - Validation remains **164/164 tests passed**.
+
+## 2026-12-21 follow-up — batch finalized capacity snapshot
+
+- Removed one more repeated chain round-trip from the candidate loop: miner-capacity and assurance-tier reads now reuse the already validated finalized hash for the whole preflight. Previously each candidate fetched a new finalized head before reading capacity, even though all route decisions were meant to be evaluated against the same snapshot.
+- This preserves the capacity and assurance-tier checks while reducing RPC traffic in large candidate pools.
+- Validation: **165/165 tests passed**.

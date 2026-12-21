@@ -19,3 +19,11 @@ test('finalized account and voucher reads reuse one validated snapshot with boun
   assert.match(read, /withRpcReadTimeout\(apiAt\.query\.assets\.account\(AGENT_VOUCHER_ASSET_ID, address\), 'Agent voucher balance'\)/);
   assert.match(source, /const RPC_READ_TIMEOUT_MS = 8_000/);
 });
+
+
+test('miner capacity checks reuse the same finalized snapshot instead of fetching a new head per candidate', () => {
+  const capacity = source.slice(source.indexOf('readMinerCapacity = async'), source.indexOf('const { decodeAddress'));
+  assert.match(capacity, /snapshotHash/);
+  assert.match(capacity, /snapshotHash \?\? await targetApi\.rpc\.chain\.getFinalizedHead\(\)/);
+  assert.match(source, /readMinerCapacity\(api, miner, finalizedHash\)/);
+});

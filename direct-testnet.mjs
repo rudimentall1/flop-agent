@@ -411,6 +411,17 @@ function withRpcReadTimeout(promise, label) {
   ]).finally(() => clearTimeout(timer));
 }
 
+async function disconnectApi(api, timeoutMs = 2_000) {
+  if (!api?.disconnect) return;
+  let timer;
+  const disconnect = Promise.resolve().then(() => api.disconnect()).catch(() => {});
+  await Promise.race([
+    disconnect,
+    new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+  ]);
+  clearTimeout(timer);
+}
+
 async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
   const endpoints = rpcEndpointCandidates(rpcEndpoint, process.env.FLOP_TESTNET_WRITE_RPC_FALLBACKS);
   if (readOnly) {
@@ -443,7 +454,7 @@ async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
       return { api, finalizedHash, header, rpcEndpoint: endpoint };
     } catch (error) {
       lastError = error;
-      await api?.disconnect().catch(() => {});
+      await disconnectApi(api);
       if (/genesis/i.test(String(error?.message ?? ''))) throw error;
     }
   }
@@ -907,7 +918,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       },
     };
   } catch (error) {
-    await api.disconnect().catch(() => {});
+    await disconnectApi(api);
     throw error;
   }
 }
@@ -954,7 +965,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         state.report.paid_preflight = { status: 'blocked', transaction_submitted: false, settle_fee_source: state.settleFeeEstimate.source, settle_fee_fallback_reason: state.settleFeeEstimate.reason ?? null, settle_fee_estimate_flop: formatFlopAmount(state.settleFeeEstimate.fee), max_test_escrow_flop: formatFlopAmount(paidGuardConfig().maxTestEscrow), dry_run_one: preflightArgs.dryRunOne, reason: error.message };
       }
       console.log(jsonSafe(state.report));
-      await state.api.disconnect().catch(() => {});
+      await disconnectApi(state.api);
       return;
     }
 
@@ -1100,7 +1111,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
     console.log(jsonSafe({ status: settled && voucherDelta > 0n ? 'settled_and_voucher_credited' : 'settlement_pending_or_voucher_unverified', miner: result.miner, model, channel_id: report.channel_id, settlement_tx: result.settleTx, channel_state: channelState, voucher_delta_flop: formatFlopAmount(voucherDelta), evidence_file: file, reply: result.reply }));
     if (!settled || voucherDelta <= 0n) process.exitCode = 2;
   } finally {
-    await state.api.disconnect().catch(() => {});
+    await disconnectApi(state.api);
   }
 }
 

@@ -401,37 +401,35 @@ async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
   if (readOnly) {
     endpoints.push(rpcEndpoint.startsWith('wss://') ? rpcEndpoint.replace(/^wss:\/\//, 'https://') : rpcEndpoint.replace(/^https:\/\//, 'wss://'));
   }
+  const reference = await networkHeadReference();
   let lastError;
-  for (let attempt = 0; attempt < 8; attempt += 1) {
+  // SDK 0.17.2 already retries three handshakes within its own timeout. Do not wrap
+  // that in another eight-attempt loop; at most two endpoint/backend attempts are needed.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let api = null;
     try {
-      const api = await connectFlopApi(endpoints[attempt % endpoints.length], undefined, { expectedGenesisHash: GENESIS });
-      // The load-balanced public RPC can route to a node hundreds of blocks behind: balances and offers would
-      // be stale. Reconnecting usually lands on another node. Connecting has no side effects.
+      api = await connectFlopApi(endpoints[attempt % endpoints.length], undefined, {
+        expectedGenesisHash: GENESIS,
+        timeoutMs: 12_000,
+      });
       const bestHeader = await api.rpc.chain.getHeader();
       const headAge = await blockAgeMs(api, bestHeader.hash);
       if (headAge !== null && isBlockTimestampStale(Date.now() - headAge, Date.now(), MAX_HEAD_AGE_MS)) {
-        await api.disconnect().catch(() => {});
-        lastError = new Error(`RPC node is stale: best block ${bestHeader.number.toString()} is ${Math.round(headAge / 1000)}s old`);
-        await new Promise(resolve => setTimeout(resolve, 800 + Math.floor(Math.random() * 700)));
-        continue;
+        throw new Error(`RPC node is stale: best block ${bestHeader.number.toString()} is ${Math.round(headAge / 1000)}s old`);
       }
-      const reference = await networkHeadReference();
       if (reference !== null) {
         const head = Number(bestHeader.number.toString());
-        const finalizedNumber = Number((await api.rpc.chain.getHeader(await api.rpc.chain.getFinalizedHead())).number.toString());
-        // Balances/offers are read at the finalized state, so a node whose finalized head trails is just as stale.
+        const finalizedHash = await api.rpc.chain.getFinalizedHead();
+        const finalizedNumber = Number((await api.rpc.chain.getHeader(finalizedHash)).number.toString());
         if (isNodeStale(head, reference, MAX_NODE_LAG_BLOCKS) || isNodeStale(finalizedNumber, reference, MAX_FINALIZED_LAG_BLOCKS)) {
-          await api.disconnect().catch(() => {});
-          lastError = new Error(`RPC node is stale: head ${head} / finalized ${finalizedNumber} are behind the network head ${reference}`);
-          await new Promise(resolve => setTimeout(resolve, 800 + Math.floor(Math.random() * 700)));
-          continue;
+          throw new Error(`RPC node is stale: head ${head} / finalized ${finalizedNumber} are behind the network head ${reference}`);
         }
       }
       return api;
     } catch (error) {
       lastError = error;
+      await api?.disconnect().catch(() => {});
       if (/genesis/i.test(String(error?.message ?? ''))) throw error;
-      await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1) + Math.floor(Math.random() * 1000)));
     }
   }
   throw lastError;
@@ -442,9 +440,11 @@ async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
 // finalized hash: a lagging backend does not have that block and errors, which triggers a retry.
 async function readConsistentFinalizedState(api, address) {
   let lastError;
-  for (let attempt = 0; attempt < 8; attempt += 1) {
+  // The endpoint was already checked for freshness by connectWithRetry. One repeat
+  // protects against a transient finalized-state race without multiplying explorer/RPC calls.
+  const reference = await networkHeadReference();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const reference = await networkHeadReference();
       const finalizedHash = await api.rpc.chain.getFinalizedHead();
       const header = await api.rpc.chain.getHeader(finalizedHash);
       const number = Number(header.number.toString());
@@ -456,12 +456,14 @@ async function readConsistentFinalizedState(api, address) {
         throw new Error(`RPC node is stale: finalized ${number} trails the network head ${reference}`);
       }
       const apiAt = await api.at(finalizedHash);
-      const account = await apiAt.query.system.account(address);
-      const voucherAccount = await apiAt.query.assets.account(AGENT_VOUCHER_ASSET_ID, address);
+      const [account, voucherAccount] = await Promise.all([
+        apiAt.query.system.account(address),
+        apiAt.query.assets.account(AGENT_VOUCHER_ASSET_ID, address),
+      ]);
       return { finalizedHash, header, account, voucherAccount };
     } catch (error) {
       lastError = error;
-      await new Promise(resolve => setTimeout(resolve, 700 + Math.floor(Math.random() * 600)));
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 300));
     }
   }
   throw lastError;

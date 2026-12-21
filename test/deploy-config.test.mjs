@@ -201,3 +201,8 @@ test('read-only preflight balance telemetry uses the signed minimum, not the unb
   assert.match(DIRECT_TESTNET, /const balanceCheckEscrow = readOnly \? escrowFloor\.requiredRaw : escrowCap/);
   assert.match(DIRECT_TESTNET, /hasSufficientSessionBalance\(free, balanceCheckEscrow, balanceFee\)/);
 });
+
+
+test('autopilot running transition preserves prior safety state instead of dropping cooldowns', () => {
+  assert.match(DIRECT_AUTO, /carryForwardAutopilotSafetyState\(previous, \{/);
+});

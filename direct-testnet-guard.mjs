@@ -582,6 +582,18 @@ export function activeAvoidMiners(avoid, now = Date.now()) {
   return active;
 }
 
+export function carryForwardAutopilotSafetyState(previous, next) {
+  const previousAvoid = previous?.avoidMiners && typeof previous.avoidMiners === 'object' ? previous.avoidMiners : {};
+  const nextAvoid = next?.avoidMiners && typeof next.avoidMiners === 'object' ? next.avoidMiners : {};
+  const previousIgnored = Array.isArray(previous?.ignoredOrphanChannels) ? previous.ignoredOrphanChannels : [];
+  const nextIgnored = Array.isArray(next?.ignoredOrphanChannels) ? next.ignoredOrphanChannels : [];
+  return {
+    ...next,
+    avoidMiners: { ...previousAvoid, ...nextAvoid },
+    ignoredOrphanChannels: [...new Set([...previousIgnored, ...nextIgnored])],
+  };
+}
+
 export function parseAvoidMiners(text) {
   return new Set(String(text ?? '').split(',').map(value => value.trim()).filter(Boolean));
 }

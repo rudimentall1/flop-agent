@@ -28,7 +28,7 @@ import {
   parseAvoidMiners,
   isMinerTurnTimeout,
   isMinerOfferUnavailable,
-  isCapacityRaceText, minerAvoidanceMs, effectiveLongSessionTurnBudget, isSafePreSubmitNoOpenReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, mergeOfferFeedsWithEndpointAds,
+  isCapacityRaceText, minerAvoidanceMs, effectiveLongSessionTurnBudget, isSafePreSubmitNoOpenReport, carryForwardAutopilotSafetyState, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, mergeOfferFeedsWithEndpointAds,
   offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,
@@ -1136,4 +1136,13 @@ test('a report proving no channel and no escrow can clear a false ambiguous-paid
   assert.equal(isSafePreSubmitNoOpenReport({ ...report, turns: [{ output: 'x' }] }), false);
   assert.equal(isSafePreSubmitNoOpenReport({ ...report, settlement_tx: '0x' + 'cd'.repeat(32) }), false);
   assert.equal(isSafePreSubmitNoOpenReport({ ...report, execution_error: 'unknown failure' }), false);
+});
+
+
+test('running autopilot state preserves miner cooldowns and ignored orphan channels', () => {
+  const previous = { avoidMiners: { MINER_A: 20_000, MINER_B: 30_000 }, ignoredOrphanChannels: ['0x' + '11'.repeat(32)] };
+  const next = { status: 'running', avoidMiners: { MINER_C: 40_000 }, ignoredOrphanChannels: ['0x' + '11'.repeat(32), '0x' + '22'.repeat(32)] };
+  const state = carryForwardAutopilotSafetyState(previous, next);
+  assert.deepEqual(state.avoidMiners, { MINER_A: 20_000, MINER_B: 30_000, MINER_C: 40_000 });
+  assert.deepEqual(state.ignoredOrphanChannels, ['0x' + '11'.repeat(32), '0x' + '22'.repeat(32)]);
 });

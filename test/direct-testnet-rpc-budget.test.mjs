@@ -25,6 +25,17 @@ test('finalized account and voucher reads reuse one validated snapshot with boun
 test('miner capacity checks reuse the same finalized snapshot instead of fetching a new head per candidate', () => {
   const capacity = source.slice(source.indexOf('readMinerCapacity = async'), source.indexOf('const { decodeAddress'));
   assert.match(capacity, /snapshotHash/);
-  assert.match(capacity, /snapshotHash \?\? await targetApi\.rpc\.chain\.getFinalizedHead\(\)/);
+  assert.match(capacity, /snapshotHash \?\? await withRpcReadTimeout\(targetApi\.rpc\.chain\.getFinalizedHead\(\), 'miner capacity finalized head'\)/);
   assert.match(source, /readMinerCapacity\(api, miner, finalizedHash\)/);
+});
+
+test('route discovery refreshes an idle RPC connection before candidate verification', () => {
+  assert.match(source, /route_search_rpc_health/);
+  assert.match(source, /connection = await connectWithRetry\(connectFlopApi, rpcEndpoint, readOnly\)/);
+});
+
+test('every per-miner capacity and nonce storage read is bounded', () => {
+  assert.match(source, /withRpcReadTimeout\(capacityModule\.readMinerCapacityState\(targetApi, miner, finalizedHash\), 'miner capacity state'\)/);
+  assert.match(source, /withRpcReadTimeout\(at\.query\.hwCalibration\.benchmarkBurstCaps\(miner\), 'miner assurance tier'\)/);
+  assert.match(source, /withRpcReadTimeout\(api\.query\.computeChannel\.usedOfferNonces\(miner, candidate\.offer\.nonce\), 'offer nonce'\)/);
 });

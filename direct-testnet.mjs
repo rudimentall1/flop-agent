@@ -400,6 +400,11 @@ async function networkHeadReference() {
   }
 }
 
+const PREFLIGHT_PROGRESS_FILE = '/root/.flop/direct-status-progress.jsonl';
+function preflightProgress(stage, detail = {}) {
+  try { fs.appendFileSync(PREFLIGHT_PROGRESS_FILE, JSON.stringify({ at: new Date().toISOString(), pid: process.pid, stage, ...detail }) + '\n', { mode: 0o600 }); } catch {}
+}
+
 const RPC_READ_TIMEOUT_MS = 8_000;
 
 function withRpcReadTimeout(promise, label) {
@@ -461,7 +466,10 @@ async function readConsistentFinalizedState(api, address, snapshot) {
 }
 
 async function connectAndPreflight(model, sdk, { allowInsufficientBalance = false, escrowCap = MAX_ESCROW, rpcEndpoint = WRITE_RPC, feeBudget, readOnly = false } = {}) {
+  preflightProgress('wallet_load_start');
   const pair = await loadWallet(sdk);
+  preflightProgress('wallet_load_done', { address: pair.address });
+  preflightProgress('sdk_imports_start');
   const { connectFlopApi } = await import(sdk.sdkUrl);
   const { createDirectSessionRuntime } = await import(sdk.directRuntimeUrl);
   const { fetchProvenSessionInfo } = await import(sdk.peerInfoUrl);
@@ -475,11 +483,11 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     const capacityModule = await import(new URL('./compute-channel/capacity-reservation.js', sdk.sdkUrl).href);
     if (typeof capacityModule.readMinerCapacityState === 'function' && typeof capacityModule.minerCapacity === 'function') {
       readMinerCapacity = async (targetApi, miner, snapshotHash) => {
-        const finalizedHash = snapshotHash ?? await targetApi.rpc.chain.getFinalizedHead();
-        const state = await capacityModule.readMinerCapacityState(targetApi, miner, finalizedHash);
+        const finalizedHash = snapshotHash ?? await withRpcReadTimeout(targetApi.rpc.chain.getFinalizedHead(), 'miner capacity finalized head');
+        const state = await withRpcReadTimeout(capacityModule.readMinerCapacityState(targetApi, miner, finalizedHash), 'miner capacity state');
         if (!state) return undefined;
-        const at = await targetApi.at(finalizedHash);
-        const accepted = await at.query.hwCalibration.benchmarkBurstCaps(miner);
+        const at = await withRpcReadTimeout(targetApi.at(finalizedHash), 'miner capacity snapshot');
+        const accepted = await withRpcReadTimeout(at.query.hwCalibration.benchmarkBurstCaps(miner), 'miner assurance tier');
         const assuranceTier = accepted?.isSome
           ? accepted.unwrap().assuranceTier?.toString?.() ?? String(accepted.unwrap().assuranceTier ?? '')
           : '';
@@ -488,18 +496,28 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     }
   } catch { /* missing capacity API is refused below */ }
   const { decodeAddress, randomAsU8a } = await import(sdk.polkadot.utilCryptoUrl);
+  preflightProgress('utility_import_start');
   const { u8aToHex } = await import(sdk.polkadot.utilUrl);
-  const connection = await connectWithRetry(connectFlopApi, rpcEndpoint, readOnly);
-  const { api, finalizedHash, header } = connection;
+  preflightProgress('utility_import_done');
+  preflightProgress('rpc_connect_start', { rpcEndpoint });
+  let connection = await connectWithRetry(connectFlopApi, rpcEndpoint, readOnly);
+  preflightProgress('rpc_connect_done', { rpcEndpoint: connection.rpcEndpoint, finalizedBlock: connection.header.number.toString() });
+  let api = connection.api;
+  let finalizedHash = connection.finalizedHash;
+  let header = connection.header;
   try {
     const genesisHash = api.genesisHash.toHex();
     if (genesisHash.toLowerCase() !== GENESIS.toLowerCase()) throw new Error('FLOP Testnet genesis mismatch');
+    preflightProgress('finalized_balances_start');
     const { account, voucherAccount } = await readConsistentFinalizedState(api, pair.address, connection);
-    const finalizedBlock = BigInt(header.number.toString());
+    preflightProgress('finalized_balances_done');
+    let finalizedBlock = BigInt(header.number.toString());
     const free = BigInt(account.data.free.toString());
     const reserved = BigInt(account.data.reserved.toString());
     const voucherBalance = assetBalanceRaw(voucherAccount);
-    const assetEscrowCounter = BigInt((await api.query.hasStation.assetEscrowCounter()).toString());
+    preflightProgress('asset_escrow_counter_start');
+    const assetEscrowCounter = BigInt((await withRpcReadTimeout(api.query.hasStation.assetEscrowCounter(), 'asset escrow counter')).toString());
+    preflightProgress('asset_escrow_counter_done');
 
     let catalogModel = null;
     let catalogStatus = 'unavailable';
@@ -541,7 +559,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     let mailboxStatus = 'unavailable';
     let mailboxError = null;
     try {
+      preflightProgress('mailbox_offers_start');
       mailboxRows = await fetchAllOfferRows(INDEXER, modelHashHint, finalizedBlock + 1n);
+      preflightProgress('mailbox_offers_done', { rows: mailboxRows.length });
       mailboxStatus = `HTTP 200; ${mailboxRows.length} signed-offer rows`;
     } catch (error) {
       mailboxError = error.message;
@@ -557,7 +577,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     let explorerReliability = new Map();
     let explorerReliabilityStatus = 'unavailable';
     try {
+      preflightProgress('explorer_reliability_start');
       const fetched = await fetchExplorerMinerReliability();
+      preflightProgress('explorer_reliability_done', { rows: fetched.rows, total: fetched.total });
       explorerReliability = fetched.byMiner;
       explorerReliabilityStatus = `${fetched.rows}/${fetched.total} official explorer miner reliability rows via ${fetched.source}`;
     } catch (error) {
@@ -614,6 +636,21 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       const retryAt = Number(quarantineState.prelockNetwork.backoffUntil);
       throw new Error(`PRE_SUBMIT: NETWORK_PRELOCK_BACKOFF until ${new Date(retryAt).toISOString()} (${quarantineState.prelockNetwork.reason}); no new open_tx submitted`);
     }
+    preflightProgress('route_search_rpc_health_start');
+    try {
+      await withRpcReadTimeout(api.rpc.chain.getFinalizedHead(), 'route search RPC health');
+    } catch (healthError) {
+      preflightProgress('route_search_rpc_refresh', { reason: String(healthError?.message ?? healthError) });
+      await disconnectApi(api);
+      connection = await connectWithRetry(connectFlopApi, rpcEndpoint, readOnly);
+      api = connection.api;
+      finalizedHash = connection.finalizedHash;
+      header = connection.header;
+      finalizedBlock = BigInt(header.number.toString());
+      if (api.genesisHash.toHex().toLowerCase() !== GENESIS.toLowerCase()) throw new Error('FLOP Testnet genesis mismatch after route-search RPC refresh');
+      preflightProgress('route_search_rpc_reconnected', { rpcEndpoint: connection.rpcEndpoint, finalizedBlock: finalizedBlock.toString() });
+    }
+    preflightProgress('route_candidates_start', { rows: candidateRows.length });
     const routeCandidates = selectRoutableOffers(candidateRows, model, escrowCap, requiredOfferDurationSeconds, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE, { allowUnknownReliability: true, softReliability: true })
       .filter(candidate => !avoidMiners.has(candidate.offer.miner))
       .filter(candidate => !isMinerQuarantined(quarantineState, candidate.offer.miner))
@@ -621,6 +658,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       .filter(candidate => !isMinerModelQuarantined(quarantineState, candidate.offer.miner, model))
       .filter(candidate => Number(candidate.capacity_free_slots ?? 0) > 0)
       .filter(candidate => BigInt(candidate.offer.expiry) > minCandidateExpiry);
+    preflightProgress('route_candidates_selected', { count: routeCandidates.length });
     const rankedRouteCandidates = routeCandidates.map(candidate => {
       const stats = reliabilityByMiner.get(candidate.offer.miner);
       const reliabilityScore = stats ? minerReliabilityScore(stats) : null;
@@ -676,7 +714,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         // Do not turn an RPC/read failure or unsupported storage into an approval. That previously
         // allowed zero-cap miners through to a paid open; the channel then had no settleable work.
+        preflightProgress('miner_capacity_start', { miner, endpoint });
         const capacity = await readMinerCapacity(api, miner, finalizedHash);
+        preflightProgress('miner_capacity_done', { miner, capacity });
         const capacityCheck = assessMinerCapacity(capacity);
         if (!capacityCheck.eligible) {
           failures.push(`${miner}: ${capacityCheck.reason}; cap=${capacityCheck.cap ?? 'unknown'} free=${capacityCheck.free ?? 'unknown'}`);
@@ -689,7 +729,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           maxDurationSeconds: requiredOfferDurationSeconds, via: 'offer',
           endpoint, indexerUrl: candidate.indexerUrl ?? offerSource,
         };
+        preflightProgress('runtime_create_start', { miner });
         const runtime = await createDirectSessionRuntime(runtimeOptions);
+        preflightProgress('runtime_create_done', { miner });
         let activeIndexerUrl = runtimeOptions.indexerUrl;
         let runtimeOffers = runtime.offers.bind(runtime);
         let fallbackRuntime = null;
@@ -707,25 +749,31 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
             return runtimeOffers(identity);
           }
         };
+        preflightProgress('identity_resolve_start', { miner });
         const identity = identityCache ?? await runtime.resolveIdentity();
+        preflightProgress('identity_resolve_done', { miner });
         identityCache = identity;
         if (candidate.offer.modelHash.toLowerCase() !== u8aToHex(identity.modelHash).toLowerCase()) {
           failures.push(`${miner}: model hash mismatch`);
           continue;
         }
-        const nonceState = await api.query.computeChannel.usedOfferNonces(miner, candidate.offer.nonce);
+        preflightProgress('offer_nonce_start', { miner });
+        const nonceState = await withRpcReadTimeout(api.query.computeChannel.usedOfferNonces(miner, candidate.offer.nonce), 'offer nonce');
+        preflightProgress('offer_nonce_done', { miner });
         const nonceUsed = nonceState.isSome;
         if (!offerNoncePreflightAllowed(nonceUsed, process.env.FLOP_USE_LONG_SESSION === '1')) {
           failures.push(`${miner}: offer nonce already used on-chain and LongSession refresh is disabled`);
           continue;
         }
-        const calibrated = await runtime.minerCalibrated();
+        preflightProgress('miner_calibration_start', { miner });
+        const calibrated = await withRpcReadTimeout(runtime.minerCalibrated(), 'miner calibration');
+        preflightProgress('miner_calibration_done', { miner, calibrated });
         if (!calibrated) {
           failures.push(`${miner}: miner not calibrated`);
           continue;
         }
         let offers = [];
-        try { offers = await runtime.offers(identity); }
+        try { preflightProgress('sdk_offers_start', { miner }); offers = await runtime.offers(identity); preflightProgress('sdk_offers_done', { miner, count: offers.length }); }
         catch (error) {
           if (process.env.FLOP_USE_LONG_SESSION !== '1') throw error;
           failures.push(`${miner}: SDK offer indexer lookup failed; relying on the mailbox row only as a refresh hint (${error.message})`);
@@ -770,9 +818,12 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         // The signed mailbox offer can remain valid after the miner fills its serving slots.
         // Ask the endpoint itself immediately before purchase; busy miners return HTTP 503.
+        preflightProgress('live_offer_probe_start', { miner, endpoint });
         const liveOfferProbe = await probeMinerSessionOffer(endpoint, miner);
+        preflightProgress('live_offer_probe_done', { miner, endpoint });
         const enclaveKey = selected.offer.enclaveKey;
         const modelIdentity = { ...identity, backendModelName: identity.registryModel };
+        preflightProgress('endpoint_proof_start', { miner, endpoint });
         const proven = await fetchProvenSessionInfo(endpoint, {
           genesisHash: api.genesisHash.toU8a(),
           account: decodeAddress(miner),
@@ -782,6 +833,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }, fetch, AbortSignal.timeout(20000), 2);
         const proofMatches = u8aToHex(proven.modelIdentity.modelHash) === u8aToHex(identity.modelHash) &&
           u8aToHex(proven.enclaveKey) === u8aToHex(enclaveKey);
+        preflightProgress('endpoint_proof_done', { miner, endpoint, proofMatches, isReady: proven.isReady });
         if (!proofMatches || !proven.isReady) {
           failures.push(`${miner}: endpoint proof not ready or identity mismatch`);
           continue;
@@ -791,8 +843,21 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       } catch (error) {
         const detail = String(error?.message ?? error);
         failures.push(`${miner}: ${detail}`);
+        if (/WebSocket is not connected|disconnected|RPC read timed out/i.test(detail)) {
+          try {
+            await disconnectApi(api);
+            connection = await connectWithRetry(connectFlopApi, rpcEndpoint, readOnly);
+            api = connection.api;
+            finalizedHash = connection.finalizedHash;
+            header = connection.header;
+            finalizedBlock = BigInt(header.number.toString());
+            preflightProgress('route_search_rpc_reconnected', { rpcEndpoint: connection.rpcEndpoint, finalizedBlock: finalizedBlock.toString(), afterMiner: miner });
+          } catch (reconnectError) {
+            failures.push(`RPC reconnect after ${miner}: ${String(reconnectError?.message ?? reconnectError)}`);
+            break;
+          }
+        }
         // A queue refusal is local to this endpoint. Keep searching other routes/miners in this tick.
-
       }
     }
     if (!selectedRoute) {
@@ -914,6 +979,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
 }
 
 export async function runDirectTestnetCli(args = process.argv.slice(2)) {
+  preflightProgress('cli_start', { args });
   const [mode, ...rest] = args;
   if (!['preflight', 'ask'].includes(mode)) {
     throw new Error('Usage: node agent.mjs direct-status [model] [--max-escrow FLOP] | direct-ask <model> "prompt" --confirm-escrow 5 --max-open-fee <FLOP> --confirm-chain-fees');
@@ -921,13 +987,16 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
   const ask = mode === 'ask' ? parseAskArgs(rest) : null;
   const preflightArgs = mode === 'preflight' ? parsePreflightArgs(rest) : null;
   const model = ask?.model ?? preflightArgs?.model ?? DEFAULT_MODEL;
+  preflightProgress('sdk_load_start', { model, mode });
   const sdk = loadSdk();
+  preflightProgress('sdk_load_done');
   // Used after settlement to write the evidence report; it was previously only imported inside
   // connectAndPreflight, so every successful paid session crashed here ("u8aToHex is not defined").
   const { u8aToHex } = await import(sdk.polkadot.utilUrl);
   const rpcEndpoint = mode === 'preflight' ? READ_RPC : WRITE_RPC;
   let state;
   try {
+    preflightProgress('connect_preflight_start', { rpcEndpoint, readOnly: mode === 'preflight' });
     state = await connectAndPreflight(model, sdk, {
       allowInsufficientBalance: mode === 'preflight',
       escrowCap: ask?.escrow ?? preflightArgs?.escrowCap ?? MAX_ESCROW,
@@ -935,6 +1004,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
       feeBudget: ask && FEE_WINDOW_WAIT_SECONDS > 0 ? ask.maxOpenFee : undefined,
       readOnly: mode === 'preflight',
     });
+    preflightProgress('connect_preflight_done', { miner: state.miner });
   } catch (error) {
     if (mode === 'ask') {
       throw new Error('PRE_SUBMIT: Testnet preflight failed on ' + WRITE_RPC + '; no channel-opening transaction was submitted. ' + error.message, { cause: error });

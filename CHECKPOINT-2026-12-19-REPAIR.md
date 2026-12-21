@@ -503,3 +503,12 @@ A post-commit integration regression test exposed a property-name mismatch in th
 - The stuck pre-submit child was terminated after confirming no journal update/open record was created during this attempt; no paid transaction was submitted by that run. All five timers remain active.
 - Full suite: 176/176 passed.
 - This fixes the identified unbounded cleanup path; a successful paid inference/settlement/voucher increase is still not established and must be verified separately.
+
+## 2026-12-21 — refresh idle RPC before route verification
+
+- The next autonomous preflight exposed a second, distinct issue: `direct-status` opened a WebSocket before HTTP mailbox/market discovery, then spent several minutes on external discovery. By the time per-miner capacity and nonce storage reads ran, the idle RPC WebSocket had disconnected. Those per-miner reads were not individually bounded, so the route scan waited until the 630-second parent preflight timeout; the eventual output showed `WebSocket is not connected` for miner capacity storage reads. No channel-open transaction was submitted.
+- Added a finalized-head health read immediately before candidate verification. If the read fails/times out, the old connection is closed with the bounded cleanup helper and a fresh genesis/finalized-state-validated RPC connection is established before scanning miners.
+- Bounded per-miner capacity state, capacity snapshot, assurance-tier and used-offer-nonce reads to the existing 8-second read deadline. A mid-scan WebSocket/read timeout now triggers a fresh validated RPC connection before trying the next miner. Calibration reads are also bounded.
+- Added persistent preflight stage markers at `/root/.flop/direct-status-progress.jsonl` to identify future stalls without waiting for buffered child output.
+- Regression tests cover idle-connection refresh and bounded storage reads. Full suite: 178/178 passed.
+- This is a read-only preflight repair. No transaction or escrow is created by these checks; paid success remains unverified until a complete cooperative settlement and voucher delta are observed.

@@ -512,3 +512,11 @@ A post-commit integration regression test exposed a property-name mismatch in th
 - Added persistent preflight stage markers at `/root/.flop/direct-status-progress.jsonl` to identify future stalls without waiting for buffered child output.
 - Regression tests cover idle-connection refresh and bounded storage reads. Full suite: 178/178 passed.
 - This is a read-only preflight repair. No transaction or escrow is created by these checks; paid success remains unverified until a complete cooperative settlement and voucher delta are observed.
+
+## 2026-12-21 — live paid-route attempts after RPC refresh repair
+
+- The repaired preflight now completes its 1000-offer / explorer reliability scan, refreshes the idle RPC connection, verifies miner capacity/calibration, checks unused signed offers, and validates live endpoint proof. The first run selected `5Chj3j2...` (`m57.flopmesh.com`), opened a finalized 0.48 FLOP channel, but turn 0 timed out at 80,004 ms. Evidence report `direct-testnet-1797859471194.json`: 0 turns, 0 miner payment, 0 voucher delta. The zero-turn channel was marked orphaned and handed to `flop-recover`.
+- Autopilot auto-reconciled the orphan and failed over to `5CXKx...` (`m61.flopmesh.com`). Its finalized 0.48 FLOP channel also timed out on turn 0 at 80,003 ms. Evidence report `direct-testnet-1797859739783.json`: 0 turns, 0 miner payment, 0 voucher delta. This second zero-turn channel was also marked orphaned and handed to `flop-recover`.
+- Both miners are now on temporary TTL avoidance; no repeated channel opens against them. The 13:29:41 autopilot run auto-reconciled both orphan records and began fresh miner discovery again. As of 13:30:55 UTC, the third read-only preflight was still collecting explorer reliability data; no third channel had been opened yet.
+- Both open extrinsics finalized successfully; do not retry either open. Their channels remain zero-turn orphans awaiting protocol timeout refund. Recovery and all five timers remain active.
+- No paid inference, miner payout, cooperative settlement, or Agent Voucher increase has yet been achieved. The two failures are miner-side turn timeouts, not preflight/RPC hangs.

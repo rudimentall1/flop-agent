@@ -83,5 +83,3 @@ export function assertPaidPreflight({ miner, escrow, freeBalance, reservedBalanc
 }
 
 export const PAID_GUARD_SCALE = SCALE;
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

@@ -65,5 +65,3 @@ test('paid guard blocks escrow below reconciled catalog/signed minimum', () => {
   assert.doesNotThrow(() => assertPaidPreflight({ ...base, escrow: X(0.7) }));
   fs.rmSync(dir, { recursive: true, force: true });
 });
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

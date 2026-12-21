@@ -1108,6 +1108,7 @@ test('a finalized orphaned channel with an unsuccessful turn can be ignored whil
     channels: [{ channel, miner, state: 'orphaned', turns: 0, note: 'no verified turns to settle; left for timeout refund', claim: { cooperative: false } }],
     entries: [{ kind: 'open', channel, status: 'succeeded', txHash: '0x' + '12'.repeat(32) }] };
   assert.equal(isKnownOrphanedOpenEvidence(state, journal, owner), true);
+  assert.equal(isKnownOrphanedOpenEvidence(state, { ...journal, channels: [{ ...journal.channels[0], note: 'not live in this process; left for timeout refund or the miner force settlement' }] }, owner), true);
   assert.equal(isKnownOrphanedOpenEvidence({ ...state, miner: 'other', submittedMiner: 'other' }, journal, owner), false);
   assert.equal(isKnownOrphanedOpenEvidence({ ...state, submittedMiner: 'old-miner' }, journal, owner), true);
   assert.equal(isKnownOrphanedOpenEvidence(state, { ...journal, entries: [] }, owner), false);

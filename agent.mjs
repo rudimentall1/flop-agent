@@ -94,14 +94,25 @@ async function main() {
     console.log('Miner discovery combines the official mailbox, FLOPScan registry/reliability cache and FLOPMesh endpoint ads. Paid routes never auto-retry; every settlement and Agent voucher delta is verified on-chain.');
     return;
   }
-  if (command === 'direct-status' || command === 'direct-ask') {
+  if (command === 'direct-status') {
     const { runDirectTestnetCli } = await import('./direct-testnet.mjs');
-    await runDirectTestnetCli([
-      command === 'direct-status' ? 'preflight' : 'ask',
-      ...(model ? [model] : []),
-      ...promptParts,
-    ]);
-    return;
+    try {
+      await runDirectTestnetCli(['preflight', ...(model ? [model] : []), ...promptParts]);
+    } catch (error) {
+      console.error('DIRECT TESTNET PREFLIGHT STOP:', error.message);
+      process.exitCode = 1;
+    }
+    // Preflight is read-only. Polkadot WsProvider.close() can leave its keepalive
+    // interval alive when the peer never completes the WebSocket close handshake.
+    await new Promise(resolve => process.stdout.write('', resolve));
+    process.exit(process.exitCode ?? 0);
+  }
+  if (command === 'direct-ask') {
+    const { runDirectTestnetCli } = await import('./direct-testnet.mjs');
+    await runDirectTestnetCli(['ask', ...(model ? [model] : []), ...promptParts]);
+    // The completed session and its evidence report are persisted before this point.
+    await new Promise(resolve => process.stdout.write('', resolve));
+    process.exit(process.exitCode ?? 0);
   }
   const key = readKey();
   if (command === 'status') {

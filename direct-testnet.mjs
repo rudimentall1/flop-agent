@@ -61,7 +61,7 @@ if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_
 const MAX_TOKENS = 512;
 const LONG_SESSION_MAX_TURNS = Number(process.env.FLOP_LONG_SESSION_MAX_TURNS ?? '17');
 const LONG_SESSION_MAX_TOKENS = Number(process.env.FLOP_LONG_SESSION_MAX_TOKENS ?? '512');
-const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '80');
+const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '90');
 const LONG_SESSION_SETTLEMENT_BUFFER_SECONDS = Number(process.env.FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS ?? '120');
 if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 || LONG_SESSION_MAX_TURNS > 17 ||
     !Number.isSafeInteger(LONG_SESSION_MAX_TOKENS) || LONG_SESSION_MAX_TOKENS < 64 || LONG_SESSION_MAX_TOKENS > 1024 ||
@@ -889,9 +889,12 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     const feeMultiplierRaw = BigInt(feeMultiplier.toString());
     const feeMultiplierSafe = MAX_FEE_MULTIPLIER <= 0n || isFeeMultiplierSafe(feeMultiplierRaw.toString(), MAX_FEE_MULTIPLIER);
     const balanceFee = feeBudget === undefined ? openFeeEstimate : budgetedOpenFee(openFeeEstimate, feeBudget, true);
-    const sufficientBalance = hasSufficientSessionBalance(free, escrowCap, balanceFee);
+    // Read-only route discovery uses an unbounded search ceiling; report sufficiency against
+    // the actual signed/catalog minimum, while paid asks use their explicitly confirmed escrow.
+    const balanceCheckEscrow = readOnly ? escrowFloor.requiredRaw : escrowCap;
+    const sufficientBalance = hasSufficientSessionBalance(free, balanceCheckEscrow, balanceFee);
     if (!sufficientBalance && !allowInsufficientBalance) {
-      throw new Error(`Insufficient free FLOP after the protected reserve: have ${formatFlopAmount(free)}, need at least ${formatFlopAmount(requiredSessionBalance(escrowCap, balanceFee))}`);
+      throw new Error(`Insufficient free FLOP after the protected reserve: have ${formatFlopAmount(free)}, need at least ${formatFlopAmount(requiredSessionBalance(balanceCheckEscrow, balanceFee))}`);
     }
 
     return {
@@ -957,6 +960,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           enclave_matches_v2_proof: true,
         },
         escrow_filter_flop: formatFlopAmount(escrowCap),
+        balance_check_escrow_flop: formatFlopAmount(balanceCheckEscrow),
         sufficient_balance: sufficientBalance,
         open_fee_estimate_flop: formatFlopAmount(openFeeEstimate),
         open_fee_weight_ref_time: openFeeInfo.weight?.refTime?.toString?.() ?? null,

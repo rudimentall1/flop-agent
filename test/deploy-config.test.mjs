@@ -8,6 +8,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DROPIN = join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-agent-autopilot.service.d');
 const UNITS = join(HERE, '..', 'deploy', 'systemd', 'units');
 const DIRECT_AUTO = readFileSync(join(HERE, '..', 'direct-auto.mjs'), 'utf8');
+const AGENT = readFileSync(join(HERE, '..', 'agent.mjs'), 'utf8');
+const LEGACY_FEE_WINDOW = readFileSync(join(HERE, '..', 'deploy', 'systemd', 'dropin', 'fee-window.conf'), 'utf8');
 const DIRECT_TESTNET = readFileSync(join(HERE, '..', 'direct-testnet.mjs'), 'utf8');
 const PAID_GUARD = readFileSync(join(HERE, '..', 'paid-preflight-guard.mjs'), 'utf8');
 
@@ -110,13 +112,14 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '17');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TOKENS'), '512');
-  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '80');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '90');
+  assert.equal(envValue(LEGACY_FEE_WINDOW, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '90', 'legacy deployment copy must not restore the old 80-second abort');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS'), '120');
   assert.equal(envValue(feeWindow, 'FLOP_FEE_WINDOW_WAIT_SECONDS'), '0');
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_BUDGET_SECONDS'), '600', 'give the only currently verified model enough time to search the live signed-offer pool');
-  assert.ok(17 * 80 + 120 <= 1800, '17 turns at 80 seconds plus a 120-second cooperative-close reserve fit the 30-minute SLA');
+  assert.ok(17 * 90 + 120 <= 1800, '17 turns at 90 seconds plus a 120-second cooperative-close reserve fit the 30-minute SLA');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS \+ LONG_SESSION_SETTLEMENT_BUFFER_SECONDS > 2040/);
   assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
   assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);
@@ -186,4 +189,15 @@ test('urgent channel recovery may pay up to the configured 1.5 FLOP timeout fee'
 
 test('direct-status paid preflight passes the reconciled catalog minimum under the expected field name', () => {
   assert.match(DIRECT_TESTNET, /escrow:\s*resolvePreflightGuardEscrow\(\{\s*requiredMinEscrow:\s*state\.requiredMinEscrow\s*\}\),\s*catalogMinEscrowFlop:\s*state\.catalogMinEscrowFlop,\s*signedMinEscrow:\s*state\.signedMinEscrow/);
+});
+
+
+test('direct-status always exits after read-only preflight, including preflight errors', () => {
+  assert.match(AGENT, /if \(command === 'direct-status'\) \{[\s\S]*?try \{[\s\S]*?runDirectTestnetCli\(\['preflight'[\s\S]*?catch \(error\)[\s\S]*?process\.exitCode = 1;[\s\S]*?process\.stdout\.write\('', resolve\)[\s\S]*?process\.exit\(process\.exitCode \?\? 0\);/);
+});
+
+
+test('read-only preflight balance telemetry uses the signed minimum, not the unbounded search ceiling', () => {
+  assert.match(DIRECT_TESTNET, /const balanceCheckEscrow = readOnly \? escrowFloor\.requiredRaw : escrowCap/);
+  assert.match(DIRECT_TESTNET, /hasSufficientSessionBalance\(free, balanceCheckEscrow, balanceFee\)/);
 });

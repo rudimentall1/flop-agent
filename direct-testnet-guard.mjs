@@ -611,8 +611,8 @@ export function isCapacityRaceText(text) {
 
 export function minerAvoidanceMs({ output = '', timedOut = false, capacityRace = false, noChannelCreated = false } = {}) {
   const value = String(output);
-  if (/Pre-lock queue deadline exceeded before vLLM lock/i.test(value)) return 2 * 60_000;
-  if (timedOut || isMinerTurnTimeout(value)) return 2 * 60_000;
+  if (/Pre-lock queue deadline exceeded before vLLM lock/i.test(value)) return 15 * 60_000;
+  if (timedOut || isMinerTurnTimeout(value)) return 15 * 60_000;
   if (capacityRace || noChannelCreated || isCapacityRaceText(value)) return 60_000;
   return 0;
 }
@@ -626,7 +626,7 @@ export function isValidOfferTurnLimit(value) {
   return Number.isSafeInteger(turns) && turns >= 1;
 }
 
-export function effectiveLongSessionTurnBudget({ targetTurns, offerMaxTurns, offerMaxDuration, blockMs, turnTimeoutSeconds = 80, settlementBufferSeconds = 120, minTurns = 3 } = {}) {
+export function effectiveLongSessionTurnBudget({ targetTurns, offerMaxTurns, offerMaxDuration, blockMs, turnTimeoutSeconds = 90, settlementBufferSeconds = 120, minTurns = 3 } = {}) {
   const target = Number(targetTurns);
   const offered = Number(offerMaxTurns);
   const timeout = Number(turnTimeoutSeconds);

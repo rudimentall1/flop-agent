@@ -24,9 +24,9 @@ const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopm
 
 export const LONG_SESSION_WINDOW_SECONDS = 1800;
 export const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
-export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 180; // minimum three-turn workflow at the 60-second turn budget
+export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 360; // minimum three-turn workflow at the 120-second turn budget
 export const LONG_SESSION_TARGET_TURNS = 17;
-export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 60;
+export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 120;
 
 const LONG_SESSION_PHASES = [
   'Extract the deliverable, success criteria, constraints, assumptions and unresolved questions. Produce a concrete work plan.',
@@ -449,8 +449,8 @@ export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, 
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 64 || maxTokens > 1024) {
     throw new Error('LongSession maxTokens must be between 64 and 1024');
   }
-  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 60 || maxTurns * turnTimeoutSeconds > 1020) {
-    throw new Error('LongSession turn timeout must be 15-60 seconds and total maxTurns × timeout must not exceed 1020 seconds');
+  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 120 || maxTurns * turnTimeoutSeconds > 2040) {
+    throw new Error('LongSession turn timeout must be 15-120 seconds and total maxTurns × timeout must not exceed 2040 seconds');
   }
   return { maxTurns, maxTokens, turnTimeoutSeconds };
 }
@@ -998,5 +998,54 @@ executionError = error;
   const finalizedHash = await api.rpc.chain.getFinalizedHead();
   const at = await api.at(finalizedHash);
   const verifiedRecords = [];
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]
+  for (const record of records) {
+    const raw = await at.query.computeChannel.channels(record.channel);
+    const stateName = raw.isSome ? raw.unwrap().state.type.toLowerCase() : 'missing';
+    verifiedRecords.push({ ...record, state: stateName === 'closed' ? 'closed' : stateName === 'open' ? 'open' : record.state });
+  }
+  const summary = aggregateLongSessionSettlements(verifiedRecords, capturedSettlements);
+  const voucherRaw = await at.query.assets.account(VOUCHER_ASSET, state.pair.address);
+  const voucherAfter = voucherRaw.isSome ? BigInt(voucherRaw.unwrap().balance.toString()) : 0n;
+  const voucherDelta = voucherAfter - state.voucherBalance;
+  const channelState = verifiedRecords.length > 0 && verifiedRecords.every(record => record.state === 'closed')
+    ? 'Closed' : verifiedRecords.some(record => record.state === 'open') ? 'Open' : 'Orphaned';
+  const settlement = {
+    cooperative: summary.cooperative,
+    txHash: summary.txHash,
+    txHashes: summary.txHashes,
+    minerPaid: summary.minerPaid,
+    burned: summary.burned,
+    aggregateGn: summary.aggregateGn,
+  };
+  const settled = settlementIsConfirmed(channelState, settlement);
+  const report = {
+    completed_at: new Date().toISOString(), session_run_id: sessionRunId, network: 'FLOP Testnet', miner: state.miner,
+    endpoint: state.endpoint, model, workflow: 'long-session-17-phase-growing-context',
+    resumed_existing_channel: Boolean(adoptedChannel),
+    resumed_channel_id: adoptedChannel?.channelId ?? null,
+    failed_open_attempts: failedOpenAttempts,
+    channel_id: verifiedRecords.at(-1)?.channel ?? null,
+    channel_ids: verifiedRecords.map(record => record.channel),
+    settlement_tx: settlement.txHash, settlement, channel_state: channelState,
+    agent_voucher_balance_before_flop: formatFlopAmount(state.voucherBalance),
+    agent_voucher_balance_after_flop: formatFlopAmount(voucherAfter),
+    agent_voucher_delta_flop: formatFlopAmount(voucherDelta),
+    escrow_flop: formatFlopAmount(BigInt(summary.escrow)),
+    turns, receipts: turns.map(({ output, ...receipt }) => receipt),
+    reply: outputs.at(-1) ?? '',
+    execution_error: executionError ? String(executionError.message ?? executionError) : null,
+    finalized_block: (await api.rpc.chain.getHeader(finalizedHash)).number.toString(),
+    journal_debited_flop: summarizeJournalAccounting(finalJournalSnapshot).netBudgetDebitFlop,
+    journal_gross_reserved_flop: summarizeJournalAccounting(finalJournalSnapshot).grossDebitFlop,
+    journal_finalized_network_fees_flop: summarizeJournalAccounting(finalJournalSnapshot).finalizedNetworkFeesFlop,
+  };
+  fs.mkdirSync(reportDir, { recursive: true, mode: 0o700 });
+  const evidenceFile = path.join(reportDir, `direct-testnet-${Date.now()}.json`);
+  fs.writeFileSync(evidenceFile, JSON.stringify(report, (_key, value) => typeof value === 'bigint' ? value.toString() : value, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  const status = settled && voucherDelta > 0n ? 'settled_and_voucher_credited' : 'settlement_pending_or_voucher_unverified';
+  console.log(JSON.stringify({ status, miner: state.miner, model, channels: report.channel_ids, turns: turns.length,
+    miner_paid_flop: formatFlopAmount(BigInt(summary.minerPaid)), voucher_delta_flop: formatFlopAmount(voucherDelta),
+    evidence_file: evidenceFile, execution_error: report.execution_error, reply: report.reply }, null, 2));
+  if (status !== 'settled_and_voucher_credited') throw new Error(`LongSession did not produce a verified voucher credit (${status})${report.execution_error ? `: ${report.execution_error}` : ''}`);
+  return { status, report, evidenceFile };
+}

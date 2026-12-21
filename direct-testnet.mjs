@@ -780,6 +780,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         const blockMs = BigInt(api.consts.babe.expectedBlockTime.toString());
         const maxLongSessionDurationBlocks = (BigInt(LONG_SESSION_MAX_LOCK_SECONDS) * 1000n + blockMs - 1n) / blockMs;
+        const offerSort = (a, b) => BigInt(a.offer.minEscrow) < BigInt(b.offer.minEscrow) ? -1
+          : BigInt(a.offer.minEscrow) > BigInt(b.offer.minEscrow) ? 1
+            : Number(b.offer.maxTurns) - Number(a.offer.maxTurns);
         const sdkEligibleOffers = offers.filter(({ offer }) =>
           offer.maxDuration >= runtime.maxDuration &&
           offer.maxDuration <= maxLongSessionDurationBlocks &&
@@ -787,14 +790,67 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           offer.precision === identity.precision &&
           offer.expiry > finalizedBlock &&
           isValidLongSessionOfferTurnLimit(offer.maxTurns, MIN_LONG_SESSION_TURNS)
-        );
-        const selectedResult = selectPreflightSignedOffer(sdkEligibleOffers, candidate, process.env.FLOP_USE_LONG_SESSION === '1', MIN_LONG_SESSION_TURNS);
+        ).sort(offerSort);
+        let requestedEligibleOffers = [];
+        if (process.env.FLOP_USE_LONG_SESSION === '1' && sdkEligibleOffers.length === 0 && typeof runtime.requestOffer === 'function') {
+          preflightProgress('sdk_request_offer_start', { miner });
+          const originalRequestOffer = runtime.requestOffer.bind(runtime);
+          let requestedOffers = [];
+          try { requestedOffers = await originalRequestOffer(); }
+          catch (error) { failures.push(`${miner}: SDK POST /session/offer failed: ${error.message}`); continue; }
+          requestedEligibleOffers = requestedOffers.filter(item => {
+            const offer = item?.offer;
+            if (!offer || offer.nonce == null || offer.forward === true) return false;
+            const offerMiner = offer.miner?.toString?.() ?? String(offer.miner ?? '');
+            const offerModelHash = (typeof offer.modelHash === 'string' ? offer.modelHash : u8aToHex(offer.modelHash)).toLowerCase();
+            return offerMiner === miner && offerModelHash === u8aToHex(identity.modelHash).toLowerCase()
+              && Number(offer.precision) === Number(identity.precision)
+              && BigInt(String(offer.maxDuration)) >= BigInt(runtime.maxDuration)
+              && BigInt(String(offer.maxDuration)) <= maxLongSessionDurationBlocks
+              && BigInt(String(offer.minEscrow)) <= escrowCap
+              && BigInt(String(offer.expiry)) > BigInt(finalizedBlock)
+              && isValidLongSessionOfferTurnLimit(offer.maxTurns, MIN_LONG_SESSION_TURNS);
+          }).sort(offerSort);
+          preflightProgress('sdk_request_offer_done', { miner, count: requestedEligibleOffers.length });
+          if (requestedEligibleOffers.length > 0 && !readOnly) {
+            let cachedRequestedOffers = requestedEligibleOffers;
+            runtime.requestOffer = async () => {
+              if (cachedRequestedOffers !== null) {
+                const cached = cachedRequestedOffers;
+                cachedRequestedOffers = null;
+                return cached;
+              }
+              return originalRequestOffer();
+            };
+          }
+        }
+        const selectedResult = selectPreflightSignedOffer(sdkEligibleOffers, candidate, process.env.FLOP_USE_LONG_SESSION === '1', MIN_LONG_SESSION_TURNS, requestedEligibleOffers);
         const selected = selectedResult.selected;
         const selectedOfferSource = selectedResult.source;
         const eligibleOffers = selected ? (selectedOfferSource === 'sdk-indexer' ? sdkEligibleOffers : [selected]) : [];
         if (!selected) {
-          failures.push(`${miner}: no SDK offer or normalizable mailbox refresh hint available`);
+          failures.push(`${miner}: no fresh SDK-signed offer from the indexer or POST /session/offer; refusing a bare open`);
           continue;
+        }
+        const selectedNonce = String(selected.offer.nonce);
+        const selectedNonceUsed = selectedNonce === String(candidate.offer.nonce)
+          ? nonceUsed
+          : (await withRpcReadTimeout(api.query.computeChannel.usedOfferNonces(miner, selected.offer.nonce), 'selected SDK offer nonce')).isSome;
+        if (selectedNonceUsed) {
+          failures.push(`${miner}: selected SDK offer nonce ${selectedNonce} is already used; no transaction submitted`);
+          continue;
+        }
+        if (!readOnly) {
+          const originalOffersForOpen = runtime.offers.bind(runtime);
+          let cachedOffersForOpen = offers;
+          runtime.offers = async identityForOpen => {
+            if (cachedOffersForOpen !== null) {
+              const cached = cachedOffersForOpen;
+              cachedOffersForOpen = null;
+              return cached;
+            }
+            return originalOffersForOpen(identityForOpen);
+          };
         }
         const selectedDuration = BigInt(selected.offer.maxDuration);
         if (selectedDuration < runtime.maxDuration || selectedDuration > maxLongSessionDurationBlocks) {
@@ -1101,6 +1157,10 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         if (offerMiner && offerMiner !== state.miner) throw new Error('SDK selected a miner different from the verified endpoint');
         const offerNonce = actualOffer?.nonce?.toString?.();
         if (!offerNonce) throw new Error('SDK open call did not expose a miner offer nonce');
+        const expectedOfferNonce = state.selectedOffer?.offer?.nonce;
+        if (expectedOfferNonce != null && BigInt(offerNonce) !== BigInt(String(expectedOfferNonce))) {
+          throw new Error('PRE_SUBMIT: SDK selected a different signed offer than preflight verified; no transaction submitted');
+        }
         const nonceState = await state.api.query.computeChannel.usedOfferNonces(state.miner, offerNonce);
         if (nonceState.isSome) throw new Error(`Offer nonce ${offerNonce} was already used; no transaction submitted`);
         // Last look right before submission: slots are taken by other agents between preflight and open.

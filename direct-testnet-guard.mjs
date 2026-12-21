@@ -181,14 +181,16 @@ export function settlementIsConfirmed(channelState, settlement) {
   }
 }
 
-export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 3) {
-  const nonce = String(mailboxRow?.offer?.nonce ?? '');
-  const sdkSelected = (Array.isArray(sdkEligibleOffers) ? sdkEligibleOffers : [])
-    .find(item => String(item?.offer?.nonce ?? '') === nonce && (!longSessionEnabled || isValidLongSessionOfferTurnLimit(item?.offer?.maxTurns, minTurns)));
-  if (sdkSelected) return { selected: sdkSelected, source: 'sdk-indexer' };
-  const mailboxHint = longSessionEnabled ? normalizeMailboxSignedOffer(mailboxRow) : null;
-  const longSessionHint = mailboxHint && isValidLongSessionOfferTurnLimit(mailboxHint.offer.maxTurns, minTurns) ? mailboxHint : null;
-  return longSessionHint ? { selected: longSessionHint, source: 'mailbox-refresh-hint' } : { selected: null, source: null };
+export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 3, requestedOffers = []) {
+  const sdkOffers = Array.isArray(sdkEligibleOffers) ? sdkEligibleOffers : [];
+  // LongSession.open() can only open from its SDK offer index or a fresh POST /session/offer
+  // response. A mailbox row is a discovery hint, not an offer the SDK can actually consume.
+  if (sdkOffers.length > 0) return { selected: sdkOffers[0], source: 'sdk-indexer' };
+  if (longSessionEnabled && Array.isArray(requestedOffers)) {
+    const requestedSelected = requestedOffers.find(item => isValidLongSessionOfferTurnLimit(item?.offer?.maxTurns, minTurns));
+    if (requestedSelected) return { selected: requestedSelected, source: 'sdk-request' };
+  }
+  return { selected: null, source: null };
 }
 
 export function minerReliabilityScore(stats) {
@@ -520,7 +522,7 @@ export function isSafePreSubmitNoOpenReport(report) {
   if (!report || report.channel_id || (report.channel_ids ?? []).length > 0 ||
       Number(report.escrow_flop ?? 0) !== 0 || (report.turns ?? []).length > 0 ||
       report.settlement_tx || (report.failed_open_attempts ?? []).length > 0) return false;
-  return /runtime has no unconsented open constants to price a bare open|miner-signed offer nonce was already used on-chain|no fresh signed offer|no available signed offer/i.test(String(report.execution_error ?? ''));
+  return /runtime has no unconsented open constants to price a bare open|miner-signed offer nonce was already used on-chain|no fresh signed offer|no available signed offer|SDK selected a different signed offer/i.test(String(report.execution_error ?? ''));
 }
 
 export function isKnownOrphanedOpenEvidence(state, journal, owner = "5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB") {

@@ -206,3 +206,10 @@ test('read-only preflight balance telemetry uses the signed minimum, not the unb
 test('autopilot running transition preserves prior safety state instead of dropping cooldowns', () => {
   assert.match(DIRECT_AUTO, /carryForwardAutopilotSafetyState\(previous, \{/);
 });
+
+
+test('LongSession preflight obtains and caches an SDK-consumable signed offer before opening', () => {
+  assert.match(DIRECT_TESTNET, /sdk_request_offer_start/);
+  assert.match(DIRECT_TESTNET, /runtime\.requestOffer = async/);
+  assert.match(DIRECT_TESTNET, /no fresh SDK-signed offer.*refusing a bare open/);
+});

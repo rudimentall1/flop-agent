@@ -1064,8 +1064,9 @@ executionError = error;
   const voucherRaw = await at.query.assets.account(VOUCHER_ASSET, state.pair.address);
   const voucherAfter = voucherRaw.isSome ? BigInt(voucherRaw.unwrap().balance.toString()) : 0n;
   const voucherDelta = voucherAfter - state.voucherBalance;
-  const channelState = verifiedRecords.length > 0 && verifiedRecords.every(record => record.state === 'closed')
-    ? 'Closed' : verifiedRecords.some(record => record.state === 'open') ? 'Open' : 'Orphaned';
+  const channelState = verifiedRecords.length === 0 ? 'NotOpened'
+    : verifiedRecords.every(record => record.state === 'closed') ? 'Closed'
+      : verifiedRecords.some(record => record.state === 'open') ? 'Open' : 'Orphaned';
   const settlement = {
     cooperative: summary.cooperative,
     txHash: summary.txHash,

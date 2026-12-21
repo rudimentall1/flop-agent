@@ -950,17 +950,20 @@ test('normalizes mailbox signed-offer rows into the SDK byte and bigint shape', 
 });
 
 
-test('uses a normalized mailbox offer only as a LongSession refresh hint when the SDK indexer has no match', () => {
+test('requires an SDK-indexed or freshly requested signed offer; mailbox hints alone cannot open a channel', () => {
   const hex = byte => `0x${byte.repeat(32)}`;
   const row = { offer: { miner: '5Miner', modelHash: hex('11'), precision: 2, enclaveKey: hex('22'),
     minEscrow: '100', maxTurns: 3, maxDuration: '600', reattestEvery: 1, expiry: '12345', nonce: '67890' },
     minerSignature: `0x${'33'.repeat(64)}` };
-  const hint = selectPreflightSignedOffer([], row, true);
-  assert.equal(hint.source, 'mailbox-refresh-hint');
-  assert.equal(hint.selected.offer.nonce, 67890n);
+  assert.equal(selectPreflightSignedOffer([], row, true).selected, null);
   assert.equal(selectPreflightSignedOffer([], row, false).selected, null);
+  const requested = { offer: { ...row.offer, nonce: 67891n }, minerSignature: new Uint8Array(64) };
+  const fromRequest = selectPreflightSignedOffer([], row, true, 3, [requested]);
+  assert.equal(fromRequest.source, 'sdk-request');
+  assert.equal(fromRequest.selected, requested);
   const oneTurnRow = { ...row, offer: { ...row.offer, maxTurns: 1 } };
-  assert.equal(selectPreflightSignedOffer([], oneTurnRow, true).selected, null);
+  const oneTurnRequest = { offer: oneTurnRow.offer, minerSignature: new Uint8Array(64) };
+  assert.equal(selectPreflightSignedOffer([], oneTurnRow, true, 3, [oneTurnRequest]).selected, null);
   const sdkOffer = { offer: { nonce: 67890n, maxTurns: 3 }, minerSignature: new Uint8Array(64) };
   assert.equal(selectPreflightSignedOffer([sdkOffer], row, true).selected, sdkOffer);
 });
@@ -1044,7 +1047,8 @@ test('LongSession offer selection enforces the requested turn budget, not merely
     reattestEvery: 1, expiry: '12345', nonce: '67890' }, minerSignature: `0x${'33'.repeat(64)}` };
   assert.equal(selectPreflightSignedOffer([], row, true, 17).selected, null);
   const enough = { ...row, offer: { ...row.offer, maxTurns: 17 } };
-  assert.equal(selectPreflightSignedOffer([], enough, true, 17).selected.offer.maxTurns, 17);
+  const requested = { offer: enough.offer, minerSignature: new Uint8Array(64) };
+  assert.equal(selectPreflightSignedOffer([], enough, true, 17, [requested]).selected.offer.maxTurns, 17);
 });
 
 

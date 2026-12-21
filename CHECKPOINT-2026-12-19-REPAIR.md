@@ -464,3 +464,10 @@ The automatic failover was exercised by `flop-recover.service`: PublicNode timed
 - Production systemd drop-ins applied and daemon-reloaded. Effective config verified: 14B first, 90-second route budget, 80-second turns, 120-second settlement buffer, 500 candidates. Autopilot start initially returned clean lock-contention code 75 because `flop-recover` was actively processing an expired 0.42 FLOP channel with the restored 1.5 FLOP recovery fee ceiling. Do not start a second chain operation until recovery releases the shared lock.
 - Focused tests: 42/42 passed. Full supported `npm test`: 171/171 passed.
 - No new paid channel has been opened by this fix yet. Need verify autopilot starts after recovery releases the lock, then inspect the first direct-status result and any paid channel/settlement. Do not claim earnings until cooperative settlement and Agent Voucher delta are confirmed.
+
+## 2026-12-21 — Route probe budget corrected after live timeout
+
+- First live run with a 90-second route budget was too short: the 14B direct-status child hit its 120-second wrapper timeout before it completed route discovery, so the autopilot moved on to Qwen3-4B. This would have recreated a route-search delay rather than solving it.
+- Reverted the probe budget to 600 seconds, preserving the existing 500-candidate search ceiling. The current live evidence identifies Qwen3-14B as the only model with a previously verified matching ready route; Qwen3-4B and Qwen3-1.7B had zero matching ready endpoint ads. Autopilot is therefore temporarily configured to search Qwen3-14B only, instead of spending additional cycles on models without matching live routes. This is a market-evidence route selection, not a financial cap.
+- Effective production settings after correction: `FLOP_AUTO_MODELS=qwen/qwen3-14b`, `FLOP_ROUTE_BUDGET_SECONDS=600`, `FLOP_ROUTE_MAX_CANDIDATES=500`, 80-second turn timeout, 120-second cooperative settlement reserve.
+- Full supported `npm test`: 171/171 passed after this correction. The live autopilot must be restarted and its first result checked; no new paid inference is claimed yet.

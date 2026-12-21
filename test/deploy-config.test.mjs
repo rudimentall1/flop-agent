@@ -76,7 +76,7 @@ test('autopilot uses wallet balance and signed-offer minimum instead of arbitrar
   assert.equal(envValue(route, 'FLOP_TESTNET_READ_RPC'), 'https://testnet.flop.network');
   assert.equal(envValue(route, 'FLOP_TESTNET_WRITE_RPC'), 'wss://flop-testnet-rpc.publicnode.com');
   assert.equal(envValue(route, 'FLOP_TESTNET_WRITE_RPC_FALLBACKS'), 'wss://flop-testnet-rpc.rubynodes.io/');
-  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-1.7b');
+  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
 });
 
 test('opening fee and multiplier are bounded by actual free balance, not fixed 1.5 FLOP or 150x caps', () => {
@@ -113,9 +113,9 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '80');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS'), '120');
   assert.equal(envValue(feeWindow, 'FLOP_FEE_WINDOW_WAIT_SECONDS'), '0');
-  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b,qwen/qwen3-4b,qwen/qwen3-1.7b');
+  assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
-  assert.equal(envValue(feeWindow, 'FLOP_ROUTE_BUDGET_SECONDS'), '90', 'prioritize the model with live ready endpoints and bound each model probe to 90 seconds');
+  assert.equal(envValue(feeWindow, 'FLOP_ROUTE_BUDGET_SECONDS'), '600', 'give the only currently verified model enough time to search the live signed-offer pool');
   assert.ok(17 * 80 + 120 <= 1800, '17 turns at 80 seconds plus a 120-second cooperative-close reserve fit the 30-minute SLA');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS \+ LONG_SESSION_SETTLEMENT_BUFFER_SECONDS > 2040/);
   assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);

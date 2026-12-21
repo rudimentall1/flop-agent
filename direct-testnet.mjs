@@ -467,8 +467,8 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
   try {
     const capacityModule = await import(new URL('./compute-channel/capacity-reservation.js', sdk.sdkUrl).href);
     if (typeof capacityModule.readMinerCapacityState === 'function' && typeof capacityModule.minerCapacity === 'function') {
-      readMinerCapacity = async (targetApi, miner) => {
-        const finalizedHash = await targetApi.rpc.chain.getFinalizedHead();
+      readMinerCapacity = async (targetApi, miner, snapshotHash) => {
+        const finalizedHash = snapshotHash ?? await targetApi.rpc.chain.getFinalizedHead();
         const state = await capacityModule.readMinerCapacityState(targetApi, miner, finalizedHash);
         if (!state) return undefined;
         const at = await targetApi.at(finalizedHash);
@@ -669,7 +669,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         // Do not turn an RPC/read failure or unsupported storage into an approval. That previously
         // allowed zero-cap miners through to a paid open; the channel then had no settleable work.
-        const capacity = await readMinerCapacity(api, miner);
+        const capacity = await readMinerCapacity(api, miner, finalizedHash);
         const capacityCheck = assessMinerCapacity(capacity);
         if (!capacityCheck.eligible) {
           failures.push(`${miner}: ${capacityCheck.reason}; cap=${capacityCheck.cap ?? 'unknown'} free=${capacityCheck.free ?? 'unknown'}`);

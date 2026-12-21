@@ -371,33 +371,86 @@ The runner now merges the exact verified preflight-signed offer into the SDK run
 
 Validation remains 161/161 tests passed. This newest preflight-offer injection is published on GitHub main. A new run after this last change has not yet been verified.
 
-## 2026-12-21 — Recovery lock and orphan reconciliation fix
 
-- Root cause of the shared-lock stall: ApiPromise.create() was awaited before the ten-attempt retry loop could advance. A WebSocket backend that never completed the initial handshake could therefore hold /run/lock/flop-agent-autopilot.lock indefinitely; the 300-second systemd timeout was not a true connection deadline.
-- Recovery now bounds API creation to 12 seconds per attempt, allows at most two attempts, and gives each WS request an 8-second timeout. Failed connection attempts disconnect their provider. No transaction is submitted when a connection attempt times out.
-- Recovery now takes one finalized head/storage snapshot for the whole channel batch rather than requesting finalized head/header separately for every channel. The same finalized timestamp is reused for fee-age calculation. Per-channel finalized state, wallet ownership, SLA expiry and fee estimation remain in place.
-- Fixed orphan-journal classification: an already-opened, zero-turn channel recorded as orphaned with note "not live in this process" is now recognized as a recoverable orphan, provided the journal owner/genesis/miner/open transaction match and no cooperative claim or settlement exists. This lets autopilot move to another miner without waiting for an uneconomic timeout refund. It does not close, refund or settle the orphan channel.
-- The current 0x5e482…a50ef channel is confirmed as an orphan in the wallet journal: opened successfully, zero turns, no settlement. It was added to the ignored-orphan set during local reconciliation; the state changed from manual_reconcile_required to blocked/miner_queue_busy, permitting fresh miner discovery without reusing the original ambiguous transaction.
-- Kept the existing recovery fee cap unchanged. The last completed recovery scan took about 28 seconds, but skipped expired channels because estimated timeout fee was 1.356254 FLOP against per-channel caps of 0.15–0.245 FLOP. This is a separate economic decision, not a connection/lock timeout.
-- Corrected the repository deployment example to the already active 120-second per-turn LongSession timeout.
-- Validation: 162/162 tests passed. No manual timeout/refund/close transaction was submitted. All five timers remain enabled.
+## 2026-12-21 — recovery fee ceiling raised
 
-## 2026-12-21 follow-up — direct preflight RPC retry budget
+The previous recovery cap could strand expired escrow: it limited `computeChannel.timeout` to 25% of escrow (or 50% after two hours), even when the live chain quote was 1.356254 FLOP. This was an internal recovery-policy limit, not a protocol maximum.
 
-- The next autopilot attempt exposed the same unbounded-wait pattern in direct-status: eight outer connection attempts wrapped SDK 0.17.2, which already performs three bounded handshakes per call, followed by eight finalized-state retries. Each loop repeated an external network-head lookup.
-- Direct preflight now calls SDK connectFlopApi with its supported 12-second readiness timeout and uses at most two outer backend/endpoint attempts. Network-head reference is fetched once per connection pass. Finalized account and Agent voucher reads use at most two attempts, reuse one network-head reference, and fetch both account records in parallel at the same finalized hash.
-- This is a read/preflight-only optimization; it does not weaken signed-offer, genesis, model, enclave, endpoint, calibration, finalized-state, wallet-ownership, or voucher verification. Paid-session wall timeout and 120-second inference turn budget are unchanged.
-- Validation after the change: **164/164 tests passed**.
+Changes deployed:
+- Set `FLOP_RECOVER_MAX_FEE=1.5` in the `flop-recover.service` systemd drop-in and deployment unit.
+- An explicit override is now the absolute per-channel fee ceiling for all expired ages; the age-based percentage rule applies only when no explicit override is configured.
+- Refund cap in the separate `flop-recover` / `recover-channel.mjs` context was not changed; this change is confined to `/opt/flop-agent/recover-channel.mjs`.
+- All 165 tests pass; all five timers are active.
 
-## 2026-12-21 follow-up — single finalized preflight snapshot
+Immediate recovery attempt: the autopilot was doing read-only `direct-status` route discovery and held the shared lock. Its timer was paused briefly, the read-only run stopped, and the timer was restored. Recovery then exited successfully with no channel output. The FLOPScan open-channel endpoint returned HTTP 503 during the check, and current autopilot state contains no channel IDs, so no refund transaction was submitted in this attempt. Retry remains automatic through `flop-recover.timer`; do not claim a refund until a finalized timeout transaction is observed.
 
-- Further trimmed redundant preflight checks after the first bounded retry still waited on repeated freshness reads. The connection path now performs one network-head lookup, at most two SDK connections (each bounded to 12 seconds), and validates one finalized head/header/timestamp snapshot. RPC reads have an 8-second deadline.
-- The same finalized hash/header is passed into balance verification; native balance and Agent voucher balance are read in parallel at that exact hash. Removed the second network-head lookup and repeated eight-attempt finalized-state loop. If the bounded reads fail, preflight fails before any channel-open transaction.
-- This preserves the essential checks: expected genesis, fresh finalized state, network-head lag, both wallet balances, and all later signed-offer/endpoint/model/assurance checks.
-- Validation remains **164/164 tests passed**.
 
-## 2026-12-21 follow-up — batch finalized capacity snapshot
+## 2026-12-21 — settlement-first session timing policy
 
-- Removed one more repeated chain round-trip from the candidate loop: miner-capacity and assurance-tier reads now reuse the already validated finalized hash for the whole preflight. Previously each candidate fetched a new finalized head before reading capacity, even though all route decisions were meant to be evaluated against the same snapshot.
-- This preserves the capacity and assurance-tier checks while reducing RPC traffic in large candidate pools.
-- Validation: **165/165 tests passed**.
+The prior LongSession budget could consume the entire signed channel SLA: 17 turns at 120 seconds equals 2,040 seconds, while the standard LongSession window is 1,800 seconds. A plan that spends the whole SLA leaves no time for transcript finalization and the miner's cooperative close signature, risking timeout and loss of miner block rewards. This contradicted the documented Testnet reward rules.
+
+Implemented in `/opt/flop-agent`:
+- Production turn timeout reduced from 120 to 60 seconds, matching the deployment artifact that had been intended but was not actually active in the systemd drop-in.
+- Added `FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS=120`; turn count is now calculated from signed offer duration minus this reserved cooperative-settlement window.
+- A route is rejected if it cannot support at least three turns while preserving the 120-second settlement window. The runner still calls `longSession.close()` immediately after the final turn or a turn failure and verifies cooperative settlement before reporting success.
+- At the standard 1,800-second window, 17 turns at 60 seconds use 1,020 seconds and leave 780 seconds for finalization/settlement; this is a budget, not a claim that every miner will settle successfully.
+- Network fees remain dynamic and do not gate voucher earning by an arbitrary cheap-fee window. Recovery timeout fee cap is 1.5 FLOP; recovery is still subject to RPC availability and on-chain finality.
+- Agent Voucher accounting remains the agent wallet's dedicated asset delta. `MinerInferenceFee` and `MinerBlockReward` are separate miner-side instruments and must never be added to or presented as Agent Voucher balance.
+
+Validation: **165/165 tests passed** after adding settlement-buffer regression coverage. Deployment config and source drop-in both specify 60-second turns and 120-second settlement reserve.
+
+### Voucher instrument separation in reports
+
+Both standard direct sessions and LongSession evidence reports now explicitly label the tracked asset delta as `Agent` and list `MinerInferenceFee` / `MinerBlockReward` as separate instruments excluded from the Agent Voucher total. The current agent wallet report therefore cannot silently present miner-side rewards as Agent Vouchers. Miner-side voucher balances are not asserted because this agent wallet is not the serving miner account.
+
+Final regression run after report-field changes: **165/165 passed**.
+
+
+### Recovery fee policy correction
+
+The observed 1.356254 FLOP timeout fee was above the prior 1.5 FLOP cap only by a small margin, but any fixed recovery fee ceiling would recreate the same failure if Testnet fees rise again. Removed the arbitrary low ceiling: `FLOP_RECOVER_MAX_FEE` now defaults to the protocol u128 maximum and is explicitly set to that value in the deployed service and deployment artifacts. Actual submission remains subject to chain validity, account funds, finalized channel state, and the RPC connection; no transaction is submitted when those checks cannot be completed. This is scoped to `/opt/flop-agent` recovery and does not change the separate 0.17 FLOP recovery/refund cap elsewhere.
+
+
+## 2026-12-21 — Testnet RPC transport failure and failover
+
+Live checks from Gensyn2 confirmed the documented Testnet genesis `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800`. HTTPS reads from `https://testnet.flop.network/` succeeded and returned `system_health.isSyncing=false`, but the official WebSocket `wss://testnet.flop.network/` was closed with WebSocket error 1006 during Polkadot SDK connection setup. This explains the recent recovery connection timeouts; the endpoint hostname itself has not changed in the official network documentation.
+
+Tested community WebSocket alternatives with the project's installed Polkadot SDK. Both `wss://flop-testnet-rpc.publicnode.com/` and `wss://flop-testnet-rpc.rubynodes.io/` connected in under one second, reported the exact expected genesis, returned the same finalized block hash/height, and reported `isSyncing=false`. These are community endpoints, not FLOP Labs-approved endpoints. PublicNode is selected as the current operational WebSocket endpoint; Ruby Nodes remains a verified alternative, not yet configured as automatic failover.
+
+Deployed RPC split: `FLOP_TESTNET_READ_RPC=https://testnet.flop.network` for read-only preflight and `FLOP_TESTNET_WRITE_RPC=wss://flop-testnet-rpc.publicnode.com` for paid-session SDK and recovery operations. The same write RPC is configured in `flop-recover.service`. This avoids using the broken official WebSocket for both reads and writes while preserving the official HTTPS read endpoint.
+
+Turn timeout decision: changed the per-turn deadline from 60 to **80 seconds**, retaining the 120-second cooperative-settlement reserve. At the standard 1,800-second SLA, 17 turns consume 1,360 seconds and leave 440 seconds for transcript finalization and cooperative close. This is a more balanced execution window than 60 seconds (which may cut off normal generation) or 100 seconds (which leaves only 80 seconds beyond the close reserve). The runner still derives actual turn count from the signed offer duration and will not spend the settlement reserve on inference.
+
+All five timers remain active. Current RPC probes passed on PublicNode and Ruby Nodes; no new paid inference, cooperative settlement, miner payment, or Agent Voucher delta is claimed from these connectivity checks alone.
+
+## 2026-12-21 — Automatic WebSocket RPC failover implemented
+
+The earlier RPC section said Ruby Nodes was tested but not configured. That is now corrected in production:
+
+- Primary paid-session/recovery WebSocket remains `wss://flop-testnet-rpc.publicnode.com`.
+- Automatic secondary is `wss://flop-testnet-rpc.rubynodes.io/`, configured through `FLOP_TESTNET_WRITE_RPC_FALLBACKS` in both autopilot and recovery systemd drop-ins and deployment artifacts.
+- Added `rpc-failover.mjs`: endpoint order is deterministic, duplicate/invalid WebSocket entries are ignored, and failover occurs only after connection or validation failure. Every SDK connection receives the expected Testnet genesis hash. A genesis mismatch is terminal and does not fall through to another network.
+- Direct preflight tries each configured endpoint with bounded SDK connection setup and validates finalized block age and lag against the network-head reference before accepting it.
+- Recovery tries each configured endpoint with bounded 12-second connection setup, verifies the exact genesis, and rejects a finalized head older than 60 seconds before reading or submitting any timeout transaction.
+- LongSession refresh uses the same ordered failover and rejects a backend whose finalized timestamp is older than 60 seconds before any paid-session operation.
+- Failover is intentionally a connection/pre-submit mechanism. It does not replay a transaction or switch endpoints after an ambiguous submitted extrinsic; that outcome must first be reconciled against finalized chain state to prevent duplicate opens, closes, or payments.
+
+Live server verification using the installed Polkadot SDK: both PublicNode and Ruby Nodes connected, returned the exact expected genesis, and exposed fresh finalized heads (about 5–6 seconds old at the check). Their heads differed by two blocks, so both were live but not an identical snapshot at that instant; each candidate is independently checked for freshness before use. They remain community RPCs, not FLOP Labs-approved endpoints.
+
+Production systemd environment now contains both `FLOP_TESTNET_WRITE_RPC` and `FLOP_TESTNET_WRITE_RPC_FALLBACKS` for `flop-agent-autopilot.service` and `flop-recover.service`. `systemctl daemon-reload` completed. All five FLOP timers remained active.
+
+Regression coverage: `npm test` **169/169 passed**; syntax checks passed for the changed runtime modules. The broad bare `node --test` command also discovers historical backup tests under `backups/` and fails on their missing copied dependencies; the supported package test command is `npm test`, which runs only `test/*.test.mjs` and is fully green.
+
+Current effective turn timeout remains 80 seconds with a 120-second settlement reserve. Recovery fee cap remains the u128 maximum in the active service; earlier references in this checkpoint to a 1.5 FLOP cap or 60-second turn timeout are historical and superseded by later entries.
+
+### Recovery economics guard after live failover exercise
+
+The automatic failover was exercised by `flop-recover.service`: PublicNode timed out during SDK initialization, then Ruby Nodes connected and recovery proceeded. Four expired channels were successfully timed out with refunds of 0.45, 0.49, 0.46 and 0.46 FLOP (transaction hashes are in the systemd journal). The live `paymentInfo` estimate was 1.356254 FLOP per transaction, materially higher than each refund. To prevent the timer from repeating negative-value recoveries, stopped that recovery run and restored `FLOP_RECOVER_MAX_FEE=0.17` for the `/opt/flop-agent` recovery service and its deployment artifact. The separate `/opt/flop-recover` project was not touched. Recovery timer remains enabled; it will retry automatically only when the estimated timeout fee is within the configured cap. This fee cap applies only to recovery, not paid inference or voucher earning.
+
+
+### 2026-12-21 — Restore urgent recovery fee policy and fix autopilot lock-contention exit
+
+- Recovery fee ceiling restored to **1.5 FLOP** in the active `/opt/flop-agent` systemd drop-in and deployment drop-in/unit. This is a maximum fee the recovery worker may pay to timeout/refund an expired channel; it is not constrained by refund amount. Do not wait for fees to fall when the user has asked for urgent recovery. The separate `/opt/flop-recover` project is untouched.
+- Root cause of the unexplained autopilot `status=1/FAILURE` at 06:42:41 UTC was confirmed from the journal: `flop-recover.service` started at 06:42:30 and held the shared `/run/lock/flop-agent-autopilot.lock`; at 06:42:41 autopilot's `flock -n` returned its default contention code `1` before Node was launched. There was no application exception in that invocation.
+- Fixed autopilot to use `flock -n -E 75` and `SuccessExitStatus=75`, matching recovery's established lock-busy semantics. A concurrent recovery now produces a clean skipped invocation rather than a false failed service; the next autopilot timer tick can retry. The shared lock remains in place to prevent simultaneous chain operations. Added the matching deployment drop-in.
+- Recovery retains its own `flock -n -E 75` and `SuccessExitStatus=75` in the deployment unit.

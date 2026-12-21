@@ -370,3 +370,14 @@ The 07:27 UTC attempt on miner 5G3qHo… / m07.flopmesh.com also failed before c
 The runner now merges the exact verified preflight-signed offer into the SDK runtime offer list as a fallback, while still checking miner/model/enclave identity and querying the chain to reject a used nonce. The same fallback is available through requestOffer when the indexer returns no offer. It does not permit unsigned bare opens.
 
 Validation remains 161/161 tests passed. This newest preflight-offer injection is published on GitHub main. A new run after this last change has not yet been verified.
+
+## 2026-12-21 — Recovery lock and orphan reconciliation fix
+
+- Root cause of the shared-lock stall: ApiPromise.create() was awaited before the ten-attempt retry loop could advance. A WebSocket backend that never completed the initial handshake could therefore hold /run/lock/flop-agent-autopilot.lock indefinitely; the 300-second systemd timeout was not a true connection deadline.
+- Recovery now bounds API creation to 12 seconds per attempt, allows at most two attempts, and gives each WS request an 8-second timeout. Failed connection attempts disconnect their provider. No transaction is submitted when a connection attempt times out.
+- Recovery now takes one finalized head/storage snapshot for the whole channel batch rather than requesting finalized head/header separately for every channel. The same finalized timestamp is reused for fee-age calculation. Per-channel finalized state, wallet ownership, SLA expiry and fee estimation remain in place.
+- Fixed orphan-journal classification: an already-opened, zero-turn channel recorded as orphaned with note "not live in this process" is now recognized as a recoverable orphan, provided the journal owner/genesis/miner/open transaction match and no cooperative claim or settlement exists. This lets autopilot move to another miner without waiting for an uneconomic timeout refund. It does not close, refund or settle the orphan channel.
+- The current 0x5e482…a50ef channel is confirmed as an orphan in the wallet journal: opened successfully, zero turns, no settlement. It was added to the ignored-orphan set during local reconciliation; the state changed from manual_reconcile_required to blocked/miner_queue_busy, permitting fresh miner discovery without reusing the original ambiguous transaction.
+- Kept the existing recovery fee cap unchanged. The last completed recovery scan took about 28 seconds, but skipped expired channels because estimated timeout fee was 1.356254 FLOP against per-channel caps of 0.15–0.245 FLOP. This is a separate economic decision, not a connection/lock timeout.
+- Corrected the repository deployment example to the already active 120-second per-turn LongSession timeout.
+- Validation: 162/162 tests passed. No manual timeout/refund/close transaction was submitted. All five timers remain enabled.

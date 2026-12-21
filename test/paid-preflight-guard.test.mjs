@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertPaidPreflight, hasConfirmedCooperativeHistory, paidGuardConfig } from '../paid-preflight-guard.mjs';
+import { assertPaidPreflight, hasConfirmedCooperativeHistory, paidGuardConfig, resolvePreflightGuardEscrow } from '../paid-preflight-guard.mjs';
 const X = value => BigInt(Math.round(value * 1e6)) * 10n ** 12n;
 function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flop-paid-guard-'));
@@ -64,4 +64,10 @@ test('paid guard blocks escrow below reconciled catalog/signed minimum', () => {
   assert.throws(() => assertPaidPreflight(base), /below reconciled catalog\/signed minimum/);
   assert.doesNotThrow(() => assertPaidPreflight({ ...base, escrow: X(0.7) }));
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('preflight guard uses the reconciled offer minimum, never the route-search escrow ceiling', () => {
+  const required = X(0.43);
+  assert.equal(resolvePreflightGuardEscrow({ requiredMinEscrow: required, escrowCap: (1n << 128n) - 1n }), required);
+  assert.throws(() => resolvePreflightGuardEscrow({ requiredMinEscrow: null, escrowCap: X(10) }), /required signed\/catalog minimum escrow/);
 });

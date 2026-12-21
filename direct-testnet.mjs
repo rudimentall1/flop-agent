@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { rpcEndpointCandidates } from './rpc-failover.mjs';
 import { isEndpointQuarantined, isMinerQuarantined, isMinerModelQuarantined, isPrelockNetworkBackoffActive, quarantineMiner, readMinerQuarantine, recordEndpointFailure, scorePoolCandidate } from './miner-pool.mjs';
-import { assertPaidPreflight, estimateSettlementFee, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
+import { assertPaidPreflight, estimateSettlementFee, paidGuardConfig, reconcileMinimumEscrow, resolvePreflightGuardEscrow } from './paid-preflight-guard.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -944,7 +944,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
     if (mode === 'preflight') {
       try {
         const guard = assertPaidPreflight({
-          miner: state.miner, escrow: preflightArgs.escrowCap, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: state.signedMinEscrow,
+          miner: state.miner, escrow: resolvePreflightGuardEscrow({ requiredMinEscrow: state.requiredMinEscrow }), catalogMinEscrow: state.catalogMinEscrowFlop, signedMinEscrow: state.signedMinEscrow,
           freeBalance: parseFlopAmount(state.report.free_balance_flop),
           reservedBalance: parseFlopAmount(state.report.reserved_balance_flop),
           openFee: state.openFeeEstimate, feeMultiplierRaw: state.feeMultiplierRaw, settleFeeEstimate: state.settleFeeEstimate, allowHistoryBypassForMiner: process.env.FLOP_ALLOW_UNVERIFIED_HISTORY_MINER ?? null,

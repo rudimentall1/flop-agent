@@ -34,6 +34,13 @@ export async function estimateSettlementFee({ api, pair, turnCount = 1, fallback
   }
 }
 
+export function resolvePreflightGuardEscrow({ requiredMinEscrow }) {
+  if (requiredMinEscrow === null || requiredMinEscrow === undefined || BigInt(String(requiredMinEscrow)) <= 0n) {
+    throw new Error('PRE_SUBMIT: required signed/catalog minimum escrow is unavailable or invalid');
+  }
+  return BigInt(String(requiredMinEscrow));
+}
+
 export function reconcileMinimumEscrow(catalogMinEscrowFlop, signedMinEscrow) {
   if (catalogMinEscrowFlop === null || catalogMinEscrowFlop === undefined || catalogMinEscrowFlop === '') {
     throw new Error('PRE_SUBMIT: catalog minEscrowFlop is unavailable; cannot reconcile catalog and signed offer minimums');

@@ -471,3 +471,11 @@ The automatic failover was exercised by `flop-recover.service`: PublicNode timed
 - Reverted the probe budget to 600 seconds, preserving the existing 500-candidate search ceiling. The current live evidence identifies Qwen3-14B as the only model with a previously verified matching ready route; Qwen3-4B and Qwen3-1.7B had zero matching ready endpoint ads. Autopilot is therefore temporarily configured to search Qwen3-14B only, instead of spending additional cycles on models without matching live routes. This is a market-evidence route selection, not a financial cap.
 - Effective production settings after correction: `FLOP_AUTO_MODELS=qwen/qwen3-14b`, `FLOP_ROUTE_BUDGET_SECONDS=600`, `FLOP_ROUTE_MAX_CANDIDATES=500`, 80-second turn timeout, 120-second cooperative settlement reserve.
 - Full supported `npm test`: 171/171 passed after this correction. The live autopilot must be restarted and its first result checked; no new paid inference is claimed yet.
+
+## 2026-12-21 — preflight escrow-ceiling regression repair
+- Root cause: read-only `direct-status` used the route-search ceiling (`MAX_ESCROW`, default protocol `u128` maximum) as the actual escrow amount passed to `assertPaidPreflight`. The route ceiling is only a candidate filter; it is not the amount that will be locked or paid.
+- Added `resolvePreflightGuardEscrow`, which requires the already reconciled positive catalog/signed minimum escrow and rejects missing/invalid values.
+- `direct-status` now runs its financial preflight against `state.requiredMinEscrow`; route discovery still uses the configured escrow ceiling, and actual paid `direct-ask` still checks its explicitly confirmed escrow.
+- Added regression test proving a `u128` route-search ceiling cannot flow into the financial balance calculation; missing reconciled minimum is rejected.
+- Focused tests: 7/7 passed. Full `npm test`: 172/172 passed.
+- A live `direct-status qwen/qwen3-14b` probe was started after the fix; its RPC read endpoint disconnected once (`1006 Abnormal Closure`). Await process completion/retry before claiming live route validation. No paid transaction was initiated by this probe.

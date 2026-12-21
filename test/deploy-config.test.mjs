@@ -183,3 +183,7 @@ test('urgent channel recovery may pay up to the configured 1.5 FLOP timeout fee'
   assert.match(recoveryUnit, /FLOP_RECOVER_MAX_FEE=1\.5/);
   assert.match(recoveryUnit, /flock -n -E 75/);
 });
+
+test('direct-status paid preflight passes the reconciled catalog minimum under the expected field name', () => {
+  assert.match(DIRECT_TESTNET, /escrow:\s*resolvePreflightGuardEscrow\(\{\s*requiredMinEscrow:\s*state\.requiredMinEscrow\s*\}\),\s*catalogMinEscrowFlop:\s*state\.catalogMinEscrowFlop,\s*signedMinEscrow:\s*state\.signedMinEscrow/);
+});

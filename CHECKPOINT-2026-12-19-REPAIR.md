@@ -479,3 +479,8 @@ The automatic failover was exercised by `flop-recover.service`: PublicNode timed
 - Added regression test proving a `u128` route-search ceiling cannot flow into the financial balance calculation; missing reconciled minimum is rejected.
 - Focused tests: 7/7 passed. Full `npm test`: 172/172 passed.
 - A live `direct-status qwen/qwen3-14b` probe was started after the fix; its RPC read endpoint disconnected once (`1006 Abnormal Closure`). Await process completion/retry before claiming live route validation. No paid transaction was initiated by this probe.
+
+
+## 2026-12-21 preflight field-name regression
+
+A post-commit integration regression test exposed a property-name mismatch in the `assertPaidPreflight` call: `catalogMinEscrow` was passed, while the guard expects `catalogMinEscrowFlop`. This caused catalog/signed minimum reconciliation to receive a missing catalog value. Corrected the caller to pass `catalogMinEscrowFlop: state.catalogMinEscrowFlop`; added a source-level integration assertion so this wiring cannot silently drift again. The escrow amount remains the reconciled signed/catalog minimum, never the route-search ceiling.

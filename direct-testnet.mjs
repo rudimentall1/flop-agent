@@ -944,7 +944,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
     if (mode === 'preflight') {
       try {
         const guard = assertPaidPreflight({
-          miner: state.miner, escrow: resolvePreflightGuardEscrow({ requiredMinEscrow: state.requiredMinEscrow }), catalogMinEscrow: state.catalogMinEscrowFlop, signedMinEscrow: state.signedMinEscrow,
+          miner: state.miner, escrow: resolvePreflightGuardEscrow({ requiredMinEscrow: state.requiredMinEscrow }), catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: state.signedMinEscrow,
           freeBalance: parseFlopAmount(state.report.free_balance_flop),
           reservedBalance: parseFlopAmount(state.report.reserved_balance_flop),
           openFee: state.openFeeEstimate, feeMultiplierRaw: state.feeMultiplierRaw, settleFeeEstimate: state.settleFeeEstimate, allowHistoryBypassForMiner: process.env.FLOP_ALLOW_UNVERIFIED_HISTORY_MINER ?? null,

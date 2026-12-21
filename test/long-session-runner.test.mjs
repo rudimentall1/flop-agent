@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, openWithOfferNonceRetry, summarizeJournalAccounting, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, openWithOfferNonceRetry, summarizeJournalAccounting, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError, createPreLockQueueAwareFetch, withPreLockQueueRetries, isPreLockQueueRefusal } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -621,4 +621,30 @@ test('initial LongSession.open retries only after a fresh nonce and conclusive f
     open: async () => { throw new Error('PRE_SUBMIT: miner-signed offer nonce was already used on-chain'); },
     refreshOffers: async () => [], journal: noFreshJournal, api: {},
   }), /fresh signed-offer retry limit 3 reached/);
+});
+
+
+test('normalizes only the explicit pre-vLLM-lock queue HTTP 500 into a safe pre-serve refusal', async () => {
+  const body = JSON.stringify({ error: 'AbortError: Pre-lock queue deadline exceeded before vLLM lock' });
+  const awareFetch = createPreLockQueueAwareFetch(async () => new Response(body, { status: 500, headers: { 'content-type': 'application/json' } }));
+  const response = await awareFetch('https://m58.flopmesh.com/session/turn', { method: 'POST' });
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'AbortError: Pre-lock queue deadline exceeded before vLLM lock' });
+});
+
+test('does not reclassify unrelated 500s or non-turn endpoints', async () => {
+  const body = JSON.stringify({ error: 'AbortError: Pre-lock queue deadline exceeded before vLLM lock' });
+  const awareFetch = createPreLockQueueAwareFetch(async () => new Response(body, { status: 500 }));
+  assert.equal((await awareFetch('https://m58.flopmesh.com/session/close', { method: 'POST' })).status, 500);
+  const unrelated = createPreLockQueueAwareFetch(async () => new Response(JSON.stringify({ error: 'backend crashed' }), { status: 500 }));
+  assert.equal((await unrelated('https://m58.flopmesh.com/session/turn', { method: 'POST' })).status, 500);
+});
+
+test('recognizes the explicit queue refusal and retries only safe pre-lock rejections', async () => {
+  const refusal = Object.assign(new Error('miner rejected the turn before serving it (HTTP 400): AbortError: Pre-lock queue deadline exceeded before vLLM lock'), { name: 'MinerTurnRejectedError', status: 400, reason: 'AbortError: Pre-lock queue deadline exceeded before vLLM lock' });
+  assert.equal(isPreLockQueueRefusal(refusal), true);
+  assert.equal(isPreLockQueueRefusal(new Error('Pre-lock queue deadline exceeded before vLLM lock')), false);
+  let calls = 0; let waits = 0;
+  const result = await withPreLockQueueRetries(async () => { calls += 1; if (calls < 3) throw refusal; return 'receipt'; }, { maxRetries: 2, delayMs: 5000, sleep: async ms => { assert.equal(ms, 5000); waits += 1; } });
+  assert.equal(result, 'receipt'); assert.equal(calls, 3); assert.equal(waits, 2);
 });

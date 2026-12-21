@@ -528,6 +528,50 @@ function routeMinimumEscrow(report) {
   return values.reduce((max, value) => value > max ? value : max, 0n);
 }
 
+
+export function createPreLockQueueAwareFetch(fetchImpl = fetch) {
+  return async (input, init) => {
+    const response = await fetchImpl(input, init);
+    if (response.status !== 500) return response;
+    const method = String(init?.method ?? input?.method ?? 'GET').toUpperCase();
+    let pathname = '';
+    try { pathname = new URL(typeof input === 'string' ? input : input.url).pathname; } catch { return response; }
+    if (method !== 'POST' || !pathname.endsWith('/session/turn')) return response;
+    const body = await response.clone().text().catch(() => '');
+    let payload;
+    try { payload = JSON.parse(body); } catch { return response; }
+    const reason = String(payload?.error ?? '').trim();
+    if (!/^AbortError:\s*Pre-lock queue deadline exceeded before vLLM lock$/i.test(reason)) return response;
+    // The miner explicitly refused before acquiring the vLLM lock, so no leaf/receipt exists.
+    // Map this one precise worker error to the SDK's documented HTTP-400 pre-serve rejection.
+    const headers = new Headers(response.headers);
+    headers.delete('content-length');
+    headers.delete('content-encoding');
+    headers.set('content-type', 'application/json');
+    return new Response(body, { status: 400, statusText: 'Bad Request', headers });
+  };
+}
+
+export function isPreLockQueueRefusal(error) {
+  return error?.name === 'MinerTurnRejectedError'
+    && Number(error?.status) === 400
+    && /Pre-lock queue deadline exceeded before vLLM lock/i.test(String(error?.reason ?? error?.message ?? ''));
+}
+
+export async function withPreLockQueueRetries(run, { maxRetries = 2, delayMs = 5_000, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), onRetry = null } = {}) {
+  if (typeof run !== 'function') throw new TypeError('pre-lock queue retry requires a turn function');
+  let retries = 0;
+  while (true) {
+    try { return await run(); }
+    catch (error) {
+      if (!isPreLockQueueRefusal(error) || retries >= maxRetries) throw error;
+      retries += 1;
+      onRetry?.(retries, error);
+      await sleep(delayMs);
+    }
+  }
+}
+
 function captureSettledResponse(fetchImpl, captured, { endpoint, miner, model }) {
   return async (input, init) => {
     const response = await fetchImpl(input, init);
@@ -540,7 +584,7 @@ function captureSettledResponse(fetchImpl, captured, { endpoint, miner, model })
           const failure = recordPrelockTurnFailure(readMinerQuarantine(), { endpoint, miner, model, now: Date.now(), detail });
           writeMinerQuarantine(failure.state);
         }
-      } else {
+      } else if (response.ok) {
         writeMinerQuarantine(recordSuccessfulTurn(readMinerQuarantine()));
       }
     }
@@ -732,7 +776,7 @@ export async function runLongSessionTask({
   const budgetPlanck = budgetLimitForJournaledSdk(cap, dailySpent, initialJournalSnapshot.debit);
 
   const capturedSettlements = [];
-  const trackedFetch = captureSettledResponse(fetchImpl, capturedSettlements, { endpoint: state.endpoint, miner: state.miner, model });
+  const trackedFetch = createPreLockQueueAwareFetch(captureSettledResponse(fetchImpl, capturedSettlements, { endpoint: state.endpoint, miner: state.miner, model }));
   let longSession;
   let failedOpenAttempts = [];
   try {
@@ -947,6 +991,7 @@ for (let step = 1; step <= maxTurns; step += 1) {
   let queue = [preferredTemperature, ...tempCandidates.filter(value => value !== preferredTemperature)];
   let result = null;
   let lastErr = null;
+  let prelockQueueRetries = 0;
 
   while (queue.length > 0) {
     const temperature = queue.shift();
@@ -957,10 +1002,14 @@ for (let step = 1; step <= maxTurns; step += 1) {
       seed,
     });
     try {
-      const turnAttempt = await turnWithOfferNonceRetry({
+      const turnAttempt = await withPreLockQueueRetries(() => turnWithOfferNonceRetry({
         turn: () => longSession.turn(envelope, { requestId }),
         journal, api, reconcile: () => longSession.recover(),
         initialEntryHashes: initialJournalEntryHashes, maxRetries: 2, failedOpenAttempts,
+      }), {
+        maxRetries: 2,
+        delayMs: 5_000,
+        onRetry: attempt => { prelockQueueRetries = attempt; console.warn(`pre-lock queue refusal; retrying the same unserved turn (${attempt}/2) after 5 seconds`); },
       });
       result = turnAttempt.result;
       setCachedTemperature(temperatureIdentity, temperature, { ttlMs: temperatureCacheTtlMs });
@@ -988,7 +1037,7 @@ for (let step = 1; step <= maxTurns; step += 1) {
     step, request_id: requestId, channel_id: result.channelId, replayed: result.replayed,
     g_n: result.receipt.gN.toString(), prompt_tokens: result.receipt.promptTokens?.toString?.() ?? null,
     completion_tokens: result.receipt.completionTokens?.toString?.() ?? null,
-    finish_reason: result.receipt.finishReason ?? null, output,
+    finish_reason: result.receipt.finishReason ?? null, prelock_queue_retries: prelockQueueRetries, output,
   });
 }
 } catch (error) {

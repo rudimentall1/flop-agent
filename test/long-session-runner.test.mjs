@@ -236,6 +236,7 @@ test('LongSession refreshes a live write RPC and separate read RPC before meter 
   const oldApi = { disconnect: async () => disconnected.push('old') };
   const writeApi = {
     rpc: { chain: { getFinalizedHead: async () => '0xfinal', getHeader: async () => ({ number: { toString: () => '1234' } }) } },
+    at: async () => ({ query: { timestamp: { now: async () => ({ toString: () => String(Date.now()) }) } } }),
     query: {
       system: { account: async () => ({ data: { free: { toString: () => '9000000000000000000' }, reserved: { toString: () => '1000000000000000000' } } }) },
       assets: { account: async () => ({ isSome: true, unwrap: () => ({ balance: { toString: () => '1230000000000000000' } }) }) },
@@ -268,6 +269,7 @@ test('LongSession RPC refresh fails closed before spend when fresh meter verific
   const oldApi = { disconnect: async () => disconnected.push('old') };
   const writeApi = {
     rpc: { chain: { getFinalizedHead: async () => '0xfinal', getHeader: async () => ({ number: { toString: () => '1234' } }) } },
+    at: async () => ({ query: { timestamp: { now: async () => ({ toString: () => String(Date.now()) }) } } }),
     query: {
       system: { account: async () => ({ data: { free: { toString: () => '1' }, reserved: { toString: () => '0' } } }) },
       assets: { account: async () => ({ isSome: false }) },
@@ -290,6 +292,7 @@ test('LongSession RPC refresh fails closed before spend when fresh meter verific
 test('LongSession does not hang when the preflight RPC has already idle-disconnected', async () => {
   const writeApi = {
     rpc: { chain: { getFinalizedHead: async () => '0xfinal', getHeader: async () => ({ number: { toString: () => '1234' } }) } },
+    at: async () => ({ query: { timestamp: { now: async () => ({ toString: () => String(Date.now()) }) } } }),
     query: {
       system: { account: async () => ({ data: { free: { toString: () => '9000000000000000000' }, reserved: { toString: () => '0' } } }) },
       assets: { account: async () => ({ isSome: false }) },

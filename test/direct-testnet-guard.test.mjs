@@ -1118,12 +1118,13 @@ test('a finalized orphaned channel with an unsuccessful turn can be ignored whil
 
 
 test('long-session turn budget adapts to the signed offer instead of requiring 17 turns', () => {
-  const base = { targetTurns: 17, offerMaxTurns: 17, offerMaxDuration: 300n, blockMs: 6000n, turnTimeoutSeconds: 60, minTurns: 3 };
-  assert.deepEqual(effectiveLongSessionTurnBudget(base), { maxTurns: 17, durationSeconds: 1800, requiredDurationSeconds: 1020 });
-  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 5, offerMaxDuration: 180n }), { maxTurns: 5, durationSeconds: 1080, requiredDurationSeconds: 300 });
-  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 30n }), { maxTurns: 3, durationSeconds: 180, requiredDurationSeconds: 180 });
+  const base = { targetTurns: 17, offerMaxTurns: 17, offerMaxDuration: 300n, blockMs: 6000n, turnTimeoutSeconds: 80, minTurns: 3 };
+  assert.deepEqual(effectiveLongSessionTurnBudget(base), { maxTurns: 17, durationSeconds: 1800, requiredDurationSeconds: 1360, settlementBufferSeconds: 120 });
+  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 5, offerMaxDuration: 180n }), { maxTurns: 5, durationSeconds: 1080, requiredDurationSeconds: 400, settlementBufferSeconds: 120 });
+  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 60n }), { maxTurns: 3, durationSeconds: 360, requiredDurationSeconds: 240, settlementBufferSeconds: 120 });
   assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 2 }), null);
   assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxDuration: 20n }), null);
+  assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 30n }), null, 'must leave the 120-second cooperative settlement buffer inside the signed SLA');
 });
 
 

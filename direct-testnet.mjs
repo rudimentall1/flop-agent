@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { rpcEndpointCandidates } from './rpc-failover.mjs';
 import { isEndpointQuarantined, isMinerQuarantined, isMinerModelQuarantined, isPrelockNetworkBackoffActive, quarantineMiner, readMinerQuarantine, recordEndpointFailure, scorePoolCandidate } from './miner-pool.mjs';
 import { assertPaidPreflight, estimateSettlementFee, paidGuardConfig, reconcileMinimumEscrow } from './paid-preflight-guard.mjs';
 import path from 'node:path';
@@ -59,11 +60,13 @@ if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_
 const MAX_TOKENS = 512;
 const LONG_SESSION_MAX_TURNS = Number(process.env.FLOP_LONG_SESSION_MAX_TURNS ?? '17');
 const LONG_SESSION_MAX_TOKENS = Number(process.env.FLOP_LONG_SESSION_MAX_TOKENS ?? '512');
-const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '120');
+const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '80');
+const LONG_SESSION_SETTLEMENT_BUFFER_SECONDS = Number(process.env.FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS ?? '120');
 if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 || LONG_SESSION_MAX_TURNS > 17 ||
     !Number.isSafeInteger(LONG_SESSION_MAX_TOKENS) || LONG_SESSION_MAX_TOKENS < 64 || LONG_SESSION_MAX_TOKENS > 1024 ||
     !Number.isSafeInteger(LONG_SESSION_TURN_TIMEOUT_SECONDS) || LONG_SESSION_TURN_TIMEOUT_SECONDS < 15 || LONG_SESSION_TURN_TIMEOUT_SECONDS > 120 ||
-    LONG_SESSION_MAX_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS > 2040) {
+    !Number.isSafeInteger(LONG_SESSION_SETTLEMENT_BUFFER_SECONDS) || LONG_SESSION_SETTLEMENT_BUFFER_SECONDS < 60 ||
+    LONG_SESSION_MAX_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS + LONG_SESSION_SETTLEMENT_BUFFER_SECONDS > 2040) {
   throw new Error('LongSession plan must use 3-17 turns, 64-1024 tokens per turn, 15-120s timeout, and <=2040s total turn budget');
 }
 const MAX_DURATION_SECONDS = 1200;
@@ -409,18 +412,21 @@ function withRpcReadTimeout(promise, label) {
 }
 
 async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
-  const endpoints = [rpcEndpoint];
+  const endpoints = rpcEndpointCandidates(rpcEndpoint, process.env.FLOP_TESTNET_WRITE_RPC_FALLBACKS);
   if (readOnly) {
-    endpoints.push(rpcEndpoint.startsWith('wss://') ? rpcEndpoint.replace(/^wss:\/\//, 'https://') : rpcEndpoint.replace(/^https:\/\//, 'wss://'));
+    const http = rpcEndpoint.startsWith('wss://') ? rpcEndpoint.replace(/^wss:\/\//, 'https://') : rpcEndpoint;
+    const ws = rpcEndpoint.startsWith('https://') ? rpcEndpoint.replace(/^https:\/\//, 'wss://') : rpcEndpoint;
+    endpoints.unshift(...rpcEndpointCandidates(ws, process.env.FLOP_TESTNET_WRITE_RPC_FALLBACKS));
+    endpoints.push(http);
   }
+  const candidates = [...new Set(endpoints)];
   const reference = await networkHeadReference();
   let lastError;
-  // SDK 0.17.2 performs three handshake attempts inside its 12-second readiness bound.
-  // At most two endpoints/backends are tried here; finalized freshness is checked once per connection.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  // Each endpoint gets one bounded SDK handshake; a genesis mismatch is terminal.
+  for (const endpoint of candidates) {
     let api = null;
     try {
-      api = await connectFlopApi(endpoints[attempt % endpoints.length], undefined, {
+      api = await connectFlopApi(endpoint, undefined, {
         expectedGenesisHash: GENESIS,
         timeoutMs: 12_000,
       });
@@ -434,7 +440,7 @@ async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {
       if (reference !== null && isNodeStale(number, reference, MAX_FINALIZED_LAG_BLOCKS)) {
         throw new Error(`RPC node is stale: finalized ${number} trails the network head ${reference}`);
       }
-      return { api, finalizedHash, header };
+      return { api, finalizedHash, header, rpcEndpoint: endpoint };
     } catch (error) {
       lastError = error;
       await api?.disconnect().catch(() => {});
@@ -747,7 +753,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           continue;
         }
         const effectiveBudget = process.env.FLOP_USE_LONG_SESSION === '1'
-          ? effectiveLongSessionTurnBudget({ targetTurns: LONG_SESSION_MAX_TURNS, offerMaxTurns: selected.offer.maxTurns, offerMaxDuration: selectedDuration, blockMs, turnTimeoutSeconds: LONG_SESSION_TURN_TIMEOUT_SECONDS, minTurns: MIN_LONG_SESSION_TURNS })
+          ? effectiveLongSessionTurnBudget({ targetTurns: LONG_SESSION_MAX_TURNS, offerMaxTurns: selected.offer.maxTurns, offerMaxDuration: selectedDuration, blockMs, turnTimeoutSeconds: LONG_SESSION_TURN_TIMEOUT_SECONDS, settlementBufferSeconds: LONG_SESSION_SETTLEMENT_BUFFER_SECONDS, minTurns: MIN_LONG_SESSION_TURNS })
           : { maxTurns: 1, durationSeconds: MAX_DURATION_SECONDS, requiredDurationSeconds: MAX_DURATION_SECONDS };
         if (!effectiveBudget) {
           failures.push(`${miner}: signed offer cannot support the minimum ${MIN_LONG_SESSION_TURNS}-turn workflow; checking another miner`);
@@ -1078,6 +1084,8 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
       settlement_tx: result.settleTx,
       settlement: result.settlement,
       channel_state: channelState,
+      agent_voucher_instrument: 'Agent',
+      miner_voucher_instruments_not_included: ['MinerInferenceFee', 'MinerBlockReward'],
       agent_voucher_balance_before_flop: formatFlopAmount(state.voucherBalance),
       agent_voucher_balance_after_flop: formatFlopAmount(voucherBalanceAfter),
       agent_voucher_delta_flop: formatFlopAmount(voucherDelta),

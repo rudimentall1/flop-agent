@@ -15,7 +15,9 @@ test('regression: openFromExplorer is available to the post-loop auto reconcilia
 test('recovery RPC connection is bounded before it can hold the shared autopilot lock', () => {
   const source = readFileSync(new URL('../recover-channel.mjs', import.meta.url), 'utf8');
   assert.match(source, /RECOVERY_RPC_CONNECT_TIMEOUT_MS\s*=\s*12_000/);
-  assert.match(source, /RECOVERY_RPC_MAX_ATTEMPTS\s*=\s*2/);
+  assert.match(source, /for \(const endpoint of RPC_ENDPOINTS\)/);
+  assert.match(source, /rpcEndpointCandidates\(RPC\)/);
   assert.match(source, /Promise\.race\(\[\s*createApiPromise/);
   assert.doesNotMatch(source, /attempt\s*<\s*10/);
+  assert.match(source, /no fresh RPC backend found across configured endpoints/);
 });

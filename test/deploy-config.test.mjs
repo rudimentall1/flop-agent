@@ -73,6 +73,9 @@ test('autopilot uses wallet balance and signed-offer minimum instead of arbitrar
   assert.match(DIRECT_AUTO, /FLOP_AUTO_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
   assert.match(DIRECT_AUTO, /const RESERVE = parseFlopAmount\(process\.env\.FLOP_AUTO_RESERVE \?\? '0'\)/);
   assert.match(DIRECT_AUTO, /const escrow = minimumEscrow/);
+  assert.equal(envValue(route, 'FLOP_TESTNET_READ_RPC'), 'https://testnet.flop.network');
+  assert.equal(envValue(route, 'FLOP_TESTNET_WRITE_RPC'), 'wss://flop-testnet-rpc.publicnode.com');
+  assert.equal(envValue(route, 'FLOP_TESTNET_WRITE_RPC_FALLBACKS'), 'wss://flop-testnet-rpc.rubynodes.io/');
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-4b,qwen/qwen3-1.7b,qwen/qwen3-14b');
 });
 
@@ -107,15 +110,21 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '17');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TOKENS'), '512');
-  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '120');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '80');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS'), '120');
   assert.equal(envValue(feeWindow, 'FLOP_FEE_WINDOW_WAIT_SECONDS'), '0');
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-4b,qwen/qwen3-1.7b,qwen/qwen3-14b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
-  assert.ok(17 * 120 <= 2040, 'signed offer window covers all 17 turns at the configured 120-second timeout');
-  assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS > 2040/);
+  assert.ok(17 * 80 + 120 <= 1800, '17 turns at 80 seconds plus a 120-second cooperative-close reserve fit the 30-minute SLA');
+  assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS \+ LONG_SESSION_SETTLEMENT_BUFFER_SECONDS > 2040/);
   assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
   assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);
   assert.match(DIRECT_TESTNET, /maxTurns: state.effectiveMaxTurns \?\? LONG_SESSION_MAX_TURNS/);
+  assert.match(DIRECT_TESTNET, /agent_voucher_instrument: 'Agent'/);
+  assert.match(DIRECT_TESTNET, /miner_voucher_instruments_not_included: \['MinerInferenceFee', 'MinerBlockReward'\]/);
+  const longSession = readFileSync(join(HERE, '..', 'long-session-runner.mjs'), 'utf8');
+  assert.match(longSession, /agent_voucher_instrument: 'Agent'/);
+  assert.match(longSession, /miner_voucher_instruments_not_included: \['MinerInferenceFee', 'MinerBlockReward'\]/);
   assert.match(DIRECT_TESTNET, /Require the protocol's minimum usable workflow, then adapt execution up to the miner's signed turn\/duration limit/);
   assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
     'SDK offer filtering must use the same LongSession minimum duration');
@@ -157,4 +166,18 @@ test('paid preflight escrow ceiling uses the protocol balance type, not a 20-FLO
   assert.match(DIRECT_TESTNET, /FLOP_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
   assert.match(DIRECT_AUTO, /FLOP_AUTO_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
   assert.match(PAID_GUARD, /FLOP_MAX_TEST_ESCROW_FLOP \?\? '340282366920938463463\.374607431768211455'/);
+});
+
+test('autopilot lock contention is a clean skipped run, not a failed service', () => {
+  const lock = readConf('runtime-and-lock.conf');
+  assert.match(lock, /^SuccessExitStatus=75$/m);
+  assert.match(lock, /flock -n -E 75 \/run\/lock\/flop-agent-autopilot\.lock/);
+});
+
+test('urgent channel recovery may pay up to the configured 1.5 FLOP timeout fee', () => {
+  const recoveryDropin = readFileSync(join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-recover.service.d', 'fee-cap.conf'), 'utf8');
+  const recoveryUnit = readFileSync(join(UNITS, 'flop-recover.service'), 'utf8');
+  assert.equal(envValue(recoveryDropin, 'FLOP_RECOVER_MAX_FEE'), '1.5');
+  assert.match(recoveryUnit, /FLOP_RECOVER_MAX_FEE=1\.5/);
+  assert.match(recoveryUnit, /flock -n -E 75/);
 });

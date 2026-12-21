@@ -9,6 +9,9 @@ UMask=0077
 # Must match route.conf: recovery submits computeChannel.timeout against the live runtime,
 # and CLI 0.11.x does not know the post-1014049 runtimes (refund of escrow would fail).
 Environment=FLOP_CLI_DIR=/root/.local/share/flop-cli/0.12.3
-ExecStart=/usr/bin/flock -n /run/lock/flop-agent-autopilot.lock /usr/bin/node /opt/flop-agent/recover-channel.mjs --auto
+# Allow recovery fees up to 1.5 FLOP; do not strand expired escrow behind a percentage-of-escrow cap.
+Environment=FLOP_RECOVER_MAX_FEE=1.5
+SuccessExitStatus=75
+ExecStart=/usr/bin/flock -n -E 75 /run/lock/flop-agent-autopilot.lock /usr/bin/node /opt/flop-agent/recover-channel.mjs --auto
 TimeoutStartSec=300
 MemoryMax=1G

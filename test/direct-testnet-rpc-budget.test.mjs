@@ -6,7 +6,8 @@ const source = readFileSync(new URL('../direct-testnet.mjs', import.meta.url), '
 
 test('direct preflight bounds SDK RPC connection and avoids nested eight-attempt retry loops', () => {
   const connect = source.slice(source.indexOf('async function connectWithRetry'), source.indexOf('// The load-balanced public RPC may answer'));
-  assert.match(connect, /attempt\s*<\s*2/);
+  assert.match(connect, /rpcEndpointCandidates\(rpcEndpoint, process\.env\.FLOP_TESTNET_WRITE_RPC_FALLBACKS\)/);
+  assert.match(connect, /for \(const endpoint of candidates\)/);
   assert.match(connect, /timeoutMs:\s*12_000/);
   assert.doesNotMatch(connect, /attempt\s*<\s*8/);
 });

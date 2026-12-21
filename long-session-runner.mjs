@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { rpcEndpointCandidates, connectWithRpcFailover } from './rpc-failover.mjs';
 import { recordPrelockTurnFailure, recordSuccessfulTurn, readMinerQuarantine, writeMinerQuarantine } from './miner-pool.mjs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -404,7 +405,14 @@ export async function refreshLongSessionChainState({
   try {
     // Route discovery can take over a minute; the preflight WebSocket may be idle-closed by the RPC load balancer.
     // Reconnect immediately before the first paid-session operation, and use a separate HTTP read connection for the model meter.
-    writeApi = await sdkModule.connectFlopApi(writeRpc, undefined, { expectedGenesisHash: GENESIS });
+    writeApi = await connectWithRpcFailover(sdkModule.connectFlopApi.bind(sdkModule), rpcEndpointCandidates(writeRpc), {
+      expectedGenesisHash: GENESIS, timeoutMs: 12_000,
+      validate: async candidate => {
+        const head = await candidate.rpc.chain.getFinalizedHead();
+        const timestamp = Number((await (await candidate.at(head)).query.timestamp.now()).toString());
+        if (!Number.isFinite(timestamp) || Date.now() - timestamp > 60_000) throw new Error('RPC finalized head is stale');
+      },
+    });
     const finalizedHash = await writeApi.rpc.chain.getFinalizedHead();
     const header = await writeApi.rpc.chain.getHeader(finalizedHash);
     const [account, voucherAccount] = await Promise.all([
@@ -1027,6 +1035,8 @@ executionError = error;
     channel_id: verifiedRecords.at(-1)?.channel ?? null,
     channel_ids: verifiedRecords.map(record => record.channel),
     settlement_tx: settlement.txHash, settlement, channel_state: channelState,
+    agent_voucher_instrument: 'Agent',
+    miner_voucher_instruments_not_included: ['MinerInferenceFee', 'MinerBlockReward'],
     agent_voucher_balance_before_flop: formatFlopAmount(state.voucherBalance),
     agent_voucher_balance_after_flop: formatFlopAmount(voucherAfter),
     agent_voucher_delta_flop: formatFlopAmount(voucherDelta),

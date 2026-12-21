@@ -626,21 +626,26 @@ export function isValidOfferTurnLimit(value) {
   return Number.isSafeInteger(turns) && turns >= 1;
 }
 
-export function effectiveLongSessionTurnBudget({ targetTurns, offerMaxTurns, offerMaxDuration, blockMs, turnTimeoutSeconds = 60, minTurns = 3 } = {}) {
+export function effectiveLongSessionTurnBudget({ targetTurns, offerMaxTurns, offerMaxDuration, blockMs, turnTimeoutSeconds = 80, settlementBufferSeconds = 120, minTurns = 3 } = {}) {
   const target = Number(targetTurns);
   const offered = Number(offerMaxTurns);
   const timeout = Number(turnTimeoutSeconds);
+  const settlementBuffer = Number(settlementBufferSeconds);
   let durationBlocks;
   let blockTime;
   try { durationBlocks = BigInt(String(offerMaxDuration)); blockTime = BigInt(String(blockMs)); } catch { return null; }
   if (!Number.isSafeInteger(target) || target < minTurns || !Number.isSafeInteger(offered) || offered < minTurns ||
-      !Number.isSafeInteger(timeout) || timeout < 1 || durationBlocks <= 0n || blockTime <= 0n) return null;
+      !Number.isSafeInteger(timeout) || timeout < 1 || !Number.isSafeInteger(settlementBuffer) || settlementBuffer < 0 ||
+      durationBlocks <= 0n || blockTime <= 0n) return null;
   const durationSeconds = Number(durationBlocks * blockTime / 1000n);
   if (!Number.isSafeInteger(durationSeconds)) return null;
-  const turnsByDuration = Math.floor(durationSeconds / timeout);
+  // Reserve time inside the signed SLA for transcript finalization and the miner's cooperative close signature.
+  // A plan that consumes the entire SLA can only end in timeout/forced settlement, forfeiting miner block rewards.
+  const executionWindowSeconds = durationSeconds - settlementBuffer;
+  const turnsByDuration = Math.floor(executionWindowSeconds / timeout);
   const maxTurns = Math.min(target, offered, turnsByDuration);
   if (maxTurns < minTurns) return null;
-  return { maxTurns, durationSeconds, requiredDurationSeconds: maxTurns * timeout };
+  return { maxTurns, durationSeconds, requiredDurationSeconds: maxTurns * timeout, settlementBufferSeconds: settlementBuffer };
 }
 
 export function isValidLongSessionOfferTurnLimit(value, minTurns = 3) {

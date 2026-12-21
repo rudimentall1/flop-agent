@@ -1,4 +1,4 @@
-﻿// Refund an OPEN channel whose SLA window has expired (computeChannel.timeout).
+// Refund an OPEN channel whose SLA window has expired (computeChannel.timeout).
 // Usage: node recover-channel.mjs <channelId> [--execute]   (one channel)
 //        node recover-channel.mjs --auto                      (channels left open by the autopilot, from its state)
 // Without --execute/--auto it only prints the checks (read-only). Secrets are never printed.
@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { rpcEndpointCandidates } from './rpc-failover.mjs';
 
 const CLI_DIR = process.env.FLOP_CLI_DIR ?? '/root/.local/share/flop-cli/0.11.1';
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
@@ -13,7 +14,8 @@ const PASSWORD_FILE = '/root/.flop/faucet-password';
 const WALLET_ADDRESS = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
 const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
 const RPC = process.env.FLOP_TESTNET_WRITE_RPC ?? 'wss://testnet.flop.network';
-const MAX_FEE_FLOP = Number(process.env.FLOP_RECOVER_MAX_FEE ?? '1.5');
+const RPC_ENDPOINTS = rpcEndpointCandidates(RPC);
+const MAX_FEE_FLOP = Number(process.env.FLOP_RECOVER_MAX_FEE ?? '340282366920938463463.374607431768211455');
 const STATE_FILE = process.env.FLOP_AUTO_STATE ?? '/root/.flop/direct-auto-state.json';
 const MAX_HEAD_AGE_MS = 60_000;
 
@@ -73,10 +75,9 @@ const { FlopChainSubmitter } = await import(pathToFileURL(path.join(sdkRoot, 'di
 // Bound connection setup: ApiPromise.create can otherwise wait indefinitely for a WS backend
 // and hold the shared autopilot lock. Each provider request is also bounded.
 const RECOVERY_RPC_CONNECT_TIMEOUT_MS = 12_000;
-const RECOVERY_RPC_MAX_ATTEMPTS = 2;
 let api = null;
-for (let attempt = 0; attempt < RECOVERY_RPC_MAX_ATTEMPTS && !api; attempt += 1) {
-  const provider = new WsProvider(RPC, 1000, {}, 8_000);
+for (const endpoint of RPC_ENDPOINTS) {
+  const provider = new WsProvider(endpoint, 1000, {}, 8_000);
   const createApiPromise = ApiPromise.create({ provider, noInitWarn: true });
   let timer;
   try {
@@ -87,22 +88,31 @@ for (let attempt = 0; attempt < RECOVERY_RPC_MAX_ATTEMPTS && !api; attempt += 1)
         timer.unref?.();
       }),
     ]);
-    const head = await candidate.rpc.chain.getHeader();
-    const timestamp = Number((await (await candidate.at(head.hash)).query.timestamp.now()).toString());
+    if (candidate.genesisHash.toHex().toLowerCase() !== GENESIS) {
+      await candidate.disconnect().catch(() => {});
+      throw new Error(`genesis mismatch from ${endpoint}`);
+    }
+    const finalizedHash = await candidate.rpc.chain.getFinalizedHead();
+    const header = await candidate.rpc.chain.getHeader(finalizedHash);
+    const timestamp = Number((await (await candidate.at(finalizedHash)).query.timestamp.now()).toString());
     if (Date.now() - timestamp > MAX_HEAD_AGE_MS) {
-      await candidate.disconnect();
-      continue;
+      await candidate.disconnect().catch(() => {});
+      throw new Error(`stale finalized head from ${endpoint}`);
     }
     api = candidate;
+    console.log(JSON.stringify({ rpcConnected: endpoint, finalizedBlock: header.number.toString() }));
+    break;
   } catch (error) {
     createApiPromise.catch(() => {});
     await provider.disconnect().catch(() => {});
-    console.warn(JSON.stringify({ rpcAttempt: attempt + 1, error: error.message, retrying: attempt + 1 < RECOVERY_RPC_MAX_ATTEMPTS }));
+    console.warn(JSON.stringify({ rpcEndpoint: endpoint, error: error.message, tryingNext: endpoint !== RPC_ENDPOINTS.at(-1) }));
+    if (/genesis mismatch/i.test(error.message)) throw error;
   } finally {
     clearTimeout(timer);
   }
 }
-if (!api) throw new Error('no fresh RPC backend found within two bounded attempts; nothing was submitted');
+
+if (!api) throw new Error('no fresh RPC backend found across configured endpoints; nothing was submitted');
 
 const skip = (channelId, why) => { console.log(JSON.stringify({ channelId, skipped: why })); };
 try {
@@ -130,9 +140,9 @@ try {
     if (channel.state !== 'Open') { skip(channelId, `state ${channel.state}`); continue; }
     if (!(finalizedBlock > deadline)) { skip(channelId, 'SLA window not expired'); continue; }
 
-    // No waiting for a cheap block: idle escrow costs more than the fee difference. Above the cap, the timer retries.
-    // Cap: min(25% of escrow, 5 FLOP); once the channel has been expired for over 2 hours, 50% of escrow,
-    // because waiting longer costs more than the fee. FLOP_RECOVER_MAX_FEE, if set, overrides the first cap.
+    // No waiting for a cheap block: idle escrow costs more than the fee difference.
+    // An explicit FLOP_RECOVER_MAX_FEE is the absolute cap for every expired channel,
+    // including channels expired for over two hours; otherwise use the conservative dynamic cap.
     const escrowFlop = Number(BigInt(channel.escrow) / 10n ** 12n) / 1e6;
     let expiredAgeMs = 0;
     try {
@@ -140,8 +150,9 @@ try {
       const deadlineTs = Number((await (await api.at(deadlineHash)).query.timestamp.now()).toString());
       if (deadlineTs > 0 && finalizedTimestamp > deadlineTs) expiredAgeMs = finalizedTimestamp - deadlineTs;
     } catch { /* unknown age: use the first cap */ }
-    const baseCap = process.env.FLOP_RECOVER_MAX_FEE ? MAX_FEE_FLOP : Math.min(escrowFlop * 0.25, 5);
-    const cap = expiredAgeMs > 2 * 3_600_000 ? escrowFlop * 0.5 : baseCap;
+    const cap = process.env.FLOP_RECOVER_MAX_FEE
+      ? MAX_FEE_FLOP
+      : (expiredAgeMs > 2 * 3_600_000 ? escrowFlop * 0.5 : Math.min(escrowFlop * 0.25, 5));
     const info = await api.tx.computeChannel.timeout(channelId).paymentInfo(pair);
     const feeFlop = Number(BigInt(info.partialFee.toString()) / 10n ** 12n) / 1e6;
     console.log(JSON.stringify({ estimatedFeeFlop: feeFlop, maxFeeFlop: Number(cap.toFixed(3)), escrowFlop, expiredAgeMinutes: Math.round(expiredAgeMs / 60000), execute }));

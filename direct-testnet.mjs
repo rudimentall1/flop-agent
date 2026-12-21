@@ -59,12 +59,12 @@ if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_
 const MAX_TOKENS = 512;
 const LONG_SESSION_MAX_TURNS = Number(process.env.FLOP_LONG_SESSION_MAX_TURNS ?? '17');
 const LONG_SESSION_MAX_TOKENS = Number(process.env.FLOP_LONG_SESSION_MAX_TOKENS ?? '512');
-const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '60');
+const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '120');
 if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 || LONG_SESSION_MAX_TURNS > 17 ||
     !Number.isSafeInteger(LONG_SESSION_MAX_TOKENS) || LONG_SESSION_MAX_TOKENS < 64 || LONG_SESSION_MAX_TOKENS > 1024 ||
-    !Number.isSafeInteger(LONG_SESSION_TURN_TIMEOUT_SECONDS) || LONG_SESSION_TURN_TIMEOUT_SECONDS < 15 || LONG_SESSION_TURN_TIMEOUT_SECONDS > 60 ||
-    LONG_SESSION_MAX_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS > 1020) {
-  throw new Error('LongSession plan must use 3-17 turns, 64-1024 tokens per turn, 15-60s timeout, and <=1020s total turn budget');
+    !Number.isSafeInteger(LONG_SESSION_TURN_TIMEOUT_SECONDS) || LONG_SESSION_TURN_TIMEOUT_SECONDS < 15 || LONG_SESSION_TURN_TIMEOUT_SECONDS > 120 ||
+    LONG_SESSION_MAX_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS > 2040) {
+  throw new Error('LongSession plan must use 3-17 turns, 64-1024 tokens per turn, 15-120s timeout, and <=2040s total turn budget');
 }
 const MAX_DURATION_SECONDS = 1200;
 const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
@@ -998,5 +998,120 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
       const { runLongSessionTask } = await import('./long-session-runner.mjs');
       await runLongSessionTask({
         state, ask, model, sdk, maxFeeMultiplierRaw: MAX_FEE_MULTIPLIER,
+        dailyCapRaw: parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '340282366920938463463.374607431768211455'),
+        probeOffer: probeMinerSessionOffer,
+        maxTurns: state.effectiveMaxTurns ?? LONG_SESSION_MAX_TURNS,
+        maxTokens: LONG_SESSION_MAX_TOKENS,
+        turnTimeoutSeconds: LONG_SESSION_TURN_TIMEOUT_SECONDS,
+      });
+      return;
+    }
+    const { runDirectSession } = await import(sdk.sdkUrl);
+    const result = await runDirectSession({
+      api: state.api,
+      signer: state.pair,
+      miner: state.miner,
+      model,
+      prompt: ask.prompt,
+      maxTokens: MAX_TOKENS,
+      maxFlop: ask.escrow,
+      maxDurationSeconds: MAX_DURATION_SECONDS,
+      via: 'offer',
+      endpoint: state.endpoint,
+      indexerUrl: state.indexerUrl,
+      // SDK >= 0.16 refuses to open above 50x by default; keep our own configured cap authoritative
+      // (older SDKs ignore the option). Same 1e18 scale as the on-chain fee multiplier.
+      maxFeeMultiplierRaw: MAX_FEE_MULTIPLIER,
+      beforeOpen: async (method, callArgs) => {
+        if (!['openChannelWithOffer', 'openChannelWithProfiledOffer'].includes(method)) {
+          throw new Error('Refusing any non-offer or force-open path');
+        }
+        const escrowArg = BigInt(callArgs[5]?.toString?.() ?? callArgs[5]);
+        if (escrowArg !== ask.escrow) throw new Error('SDK open call escrow differs from the confirmed amount');
+        const actualOffer = callArgs[0];
+        const offerMiner = actualOffer?.miner?.toString?.();
+        if (offerMiner && offerMiner !== state.miner) throw new Error('SDK selected a miner different from the verified endpoint');
+        const offerNonce = actualOffer?.nonce?.toString?.();
+        if (!offerNonce) throw new Error('SDK open call did not expose a miner offer nonce');
+        const nonceState = await state.api.query.computeChannel.usedOfferNonces(state.miner, offerNonce);
+        if (nonceState.isSome) throw new Error(`Offer nonce ${offerNonce} was already used; no transaction submitted`);
+        // Last look right before submission: slots are taken by other agents between preflight and open.
+        if (typeof state.readMinerCapacity !== 'function') {
+          throw new Error('PRE_SUBMIT: SDK cannot verify finalized miner capacity; nothing was submitted');
+        }
+        const finalCapacity = await state.readMinerCapacity(state.api, state.miner);
+        const finalCapacityCheck = assessMinerCapacity(finalCapacity);
+        if (!finalCapacityCheck.eligible) {
+          throw new Error(`PRE_SUBMIT: miner ${state.miner} no longer has positive unreserved calibrated capacity (${finalCapacityCheck.reason}); nothing was submitted`);
+        }
+        try {
+          await probeMinerSessionOffer(state.endpoint, state.miner);
+        } catch (error) {
+          throw new Error(`PRE_SUBMIT: miner ${state.miner} is not accepting a new session (${error.message}); nothing was submitted`);
+        }
+        const tx = state.api.tx.computeChannel[method](...callArgs);
+        const [feeInfo, multiplierNow, accountNow] = await Promise.all([
+          tx.paymentInfo(state.pair),
+          state.api.query.transactionPayment.nextFeeMultiplier(),
+          state.api.query.system.account(state.pair.address),
+        ]);
+        const fee = BigInt(feeInfo.partialFee.toString());
+        assertPaidPreflight({
+          miner: state.miner, escrow: ask.escrow, catalogMinEscrowFlop: state.catalogMinEscrowFlop, signedMinEscrow: actualOffer?.minEscrow ?? state.signedMinEscrow,
+          freeBalance: BigInt(accountNow.data.free.toString()),
+          reservedBalance: BigInt(accountNow.data.reserved.toString()),
+          openFee: fee, feeMultiplierRaw: BigInt(multiplierNow.toString()),
+          settleFeeEstimate: await estimateSettlementFee({ api: state.api, pair: state.pair, turnCount: 1, fallbackFee: paidGuardConfig().settleFee }),
+        });
+        console.log(jsonSafe({
+          miner: state.miner,
+          endpoint: state.endpoint,
+          offer_nonce: offerNonce,
+          opening_transaction_fee_estimate_flop: formatFlopAmount(fee),
+          maximum_opening_fee_flop: formatFlopAmount(ask.maxOpenFee),
+        }));
+        if (fee > ask.maxOpenFee) throw new Error('Opening transaction fee exceeds --max-open-fee; nothing was submitted');
+      },
+    }, state.runtime);
 
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]
+    const [channelEntry, voucherAccountAfter] = await Promise.all([
+      state.api.query.computeChannel.channels(result.channelId),
+      state.api.query.assets.account(AGENT_VOUCHER_ASSET_ID, state.pair.address),
+    ]);
+    const channelState = channelEntry.isSome ? channelEntry.unwrap().state.type : 'Missing';
+    const voucherBalanceAfter = assetBalanceRaw(voucherAccountAfter);
+    const voucherDelta = voucherBalanceAfter - state.voucherBalance;
+    const settled = settlementIsConfirmed(channelState, result.settlement);
+    const report = {
+      completed_at: new Date().toISOString(),
+      network: 'FLOP Testnet',
+      miner: result.miner,
+      model,
+      channel_id: u8aToHex(result.channelId),
+      settlement_tx: result.settleTx,
+      settlement: result.settlement,
+      channel_state: channelState,
+      agent_voucher_balance_before_flop: formatFlopAmount(state.voucherBalance),
+      agent_voucher_balance_after_flop: formatFlopAmount(voucherBalanceAfter),
+      agent_voucher_delta_flop: formatFlopAmount(voucherDelta),
+      receipts: result.receipts,
+      escrow_flop: formatFlopAmount(ask.escrow),
+      reply: result.reply,
+    };
+    const dir = '/opt/flop-agent/reports';
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, `direct-testnet-${Date.now()}.json`);
+    fs.writeFileSync(file, jsonSafe(report) + '\n', { mode: 0o600, flag: 'wx' });
+    console.log(jsonSafe({ status: settled && voucherDelta > 0n ? 'settled_and_voucher_credited' : 'settlement_pending_or_voucher_unverified', miner: result.miner, model, channel_id: report.channel_id, settlement_tx: result.settleTx, channel_state: channelState, voucher_delta_flop: formatFlopAmount(voucherDelta), evidence_file: file, reply: result.reply }));
+    if (!settled || voucherDelta <= 0n) process.exitCode = 2;
+  } finally {
+    await state.api.disconnect().catch(() => {});
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+  runDirectTestnetCli().catch(error => {
+    console.error('DIRECT TESTNET STOP:', error.message);
+    process.exitCode = 1;
+  });
+}

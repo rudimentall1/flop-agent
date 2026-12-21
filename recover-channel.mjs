@@ -70,16 +70,39 @@ const { cryptoWaitReady } = await imp('@polkadot/util-crypto');
 const { ComputeChannelChainClient } = await import(pathToFileURL(path.join(sdkRoot, 'dist/compute-channel/chain.js')).href);
 const { FlopChainSubmitter } = await import(pathToFileURL(path.join(sdkRoot, 'dist/compute-channel/flop-submitter.js')).href);
 
-// The public RPC is load-balanced and some backends lag by ~1000 blocks: reconnect until the head is fresh.
+// Bound connection setup: ApiPromise.create can otherwise wait indefinitely for a WS backend
+// and hold the shared autopilot lock. Each provider request is also bounded.
+const RECOVERY_RPC_CONNECT_TIMEOUT_MS = 12_000;
+const RECOVERY_RPC_MAX_ATTEMPTS = 2;
 let api = null;
-for (let attempt = 0; attempt < 10 && !api; attempt += 1) {
-  const candidate = await ApiPromise.create({ provider: new WsProvider(RPC, 1000), noInitWarn: true });
-  const head = await candidate.rpc.chain.getHeader();
-  const timestamp = Number((await (await candidate.at(head.hash)).query.timestamp.now()).toString());
-  if (Date.now() - timestamp > MAX_HEAD_AGE_MS) { await candidate.disconnect(); continue; }
-  api = candidate;
+for (let attempt = 0; attempt < RECOVERY_RPC_MAX_ATTEMPTS && !api; attempt += 1) {
+  const provider = new WsProvider(RPC, 1000, {}, 8_000);
+  const createApiPromise = ApiPromise.create({ provider, noInitWarn: true });
+  let timer;
+  try {
+    const candidate = await Promise.race([
+      createApiPromise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('RPC connection setup timed out')), RECOVERY_RPC_CONNECT_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    const head = await candidate.rpc.chain.getHeader();
+    const timestamp = Number((await (await candidate.at(head.hash)).query.timestamp.now()).toString());
+    if (Date.now() - timestamp > MAX_HEAD_AGE_MS) {
+      await candidate.disconnect();
+      continue;
+    }
+    api = candidate;
+  } catch (error) {
+    createApiPromise.catch(() => {});
+    await provider.disconnect().catch(() => {});
+    console.warn(JSON.stringify({ rpcAttempt: attempt + 1, error: error.message, retrying: attempt + 1 < RECOVERY_RPC_MAX_ATTEMPTS }));
+  } finally {
+    clearTimeout(timer);
+  }
 }
-if (!api) throw new Error('no fresh RPC backend found after 10 attempts; nothing was submitted');
+if (!api) throw new Error('no fresh RPC backend found within two bounded attempts; nothing was submitted');
 
 const skip = (channelId, why) => { console.log(JSON.stringify({ channelId, skipped: why })); };
 try {
@@ -90,11 +113,14 @@ try {
   pair.decodePkcs8(fs.readFileSync(PASSWORD_FILE, 'utf8').trim());
   if (pair.address !== WALLET_ADDRESS || pair.address !== json.address) throw new Error('wallet identity mismatch; refusing to sign');
 
+  // One immutable finalized snapshot for the whole batch avoids repeated head/header round-trips.
+  const finalizedHash = await api.rpc.chain.getFinalizedHead();
+  const finalizedAt = await api.at(finalizedHash);
+  const finalizedBlock = BigInt((await api.rpc.chain.getHeader(finalizedHash)).number.toString());
+  const finalizedTimestamp = Number((await finalizedAt.query.timestamp.now()).toString());
   for (const channelId of channelIds) {
-    // Every check runs on the finalized head; a failed check never submits anything (auto mode just skips).
-    const finalizedHash = await api.rpc.chain.getFinalizedHead();
-    const finalizedBlock = BigInt((await api.rpc.chain.getHeader(finalizedHash)).number.toString());
-    const raw = await (await api.at(finalizedHash)).query.computeChannel.channels(channelId);
+    // Every channel check uses the same finalized snapshot; a failed check never submits anything.
+    const raw = await finalizedAt.query.computeChannel.channels(channelId);
     if (raw.isNone) { skip(channelId, 'not found at the finalized head'); continue; }
     const decoded = raw.unwrap ? raw.unwrap() : raw;
     const channel = { ...decoded.toJSON(), state: String(decoded.state?.type ?? decoded.toHuman().state) };
@@ -112,8 +138,7 @@ try {
     try {
       const deadlineHash = await api.rpc.chain.getBlockHash(Number(deadline));
       const deadlineTs = Number((await (await api.at(deadlineHash)).query.timestamp.now()).toString());
-      const nowTs = Number((await (await api.at(finalizedHash)).query.timestamp.now()).toString());
-      if (deadlineTs > 0 && nowTs > deadlineTs) expiredAgeMs = nowTs - deadlineTs;
+      if (deadlineTs > 0 && finalizedTimestamp > deadlineTs) expiredAgeMs = finalizedTimestamp - deadlineTs;
     } catch { /* unknown age: use the first cap */ }
     const baseCap = process.env.FLOP_RECOVER_MAX_FEE ? MAX_FEE_FLOP : Math.min(escrowFlop * 0.25, 5);
     const cap = expiredAgeMs > 2 * 3_600_000 ? escrowFlop * 0.5 : baseCap;

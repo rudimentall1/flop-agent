@@ -388,3 +388,10 @@ Validation remains 161/161 tests passed. This newest preflight-offer injection i
 - Direct preflight now calls SDK connectFlopApi with its supported 12-second readiness timeout and uses at most two outer backend/endpoint attempts. Network-head reference is fetched once per connection pass. Finalized account and Agent voucher reads use at most two attempts, reuse one network-head reference, and fetch both account records in parallel at the same finalized hash.
 - This is a read/preflight-only optimization; it does not weaken signed-offer, genesis, model, enclave, endpoint, calibration, finalized-state, wallet-ownership, or voucher verification. Paid-session wall timeout and 120-second inference turn budget are unchanged.
 - Validation after the change: **164/164 tests passed**.
+
+## 2026-12-21 follow-up — single finalized preflight snapshot
+
+- Further trimmed redundant preflight checks after the first bounded retry still waited on repeated freshness reads. The connection path now performs one network-head lookup, at most two SDK connections (each bounded to 12 seconds), and validates one finalized head/header/timestamp snapshot. RPC reads have an 8-second deadline.
+- The same finalized hash/header is passed into balance verification; native balance and Agent voucher balance are read in parallel at that exact hash. Removed the second network-head lookup and repeated eight-attempt finalized-state loop. If the bounded reads fail, preflight fails before any channel-open transaction.
+- This preserves the essential checks: expected genesis, fresh finalized state, network-head lag, both wallet balances, and all later signed-offer/endpoint/model/assurance checks.
+- Validation remains **164/164 tests passed**.

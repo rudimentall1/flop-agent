@@ -107,12 +107,12 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '17');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TOKENS'), '512');
-  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '60');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '120');
   assert.equal(envValue(feeWindow, 'FLOP_FEE_WINDOW_WAIT_SECONDS'), '0');
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-4b,qwen/qwen3-1.7b,qwen/qwen3-14b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
   assert.ok(17 * 60 <= 1020, 'signed offer window covers all 17 turns at the configured 60-second timeout');
-  assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS > 1020/);
+  assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS > 2040/);
   assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
   assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);
   assert.match(DIRECT_TESTNET, /maxTurns: state.effectiveMaxTurns \?\? LONG_SESSION_MAX_TURNS/);
@@ -158,5 +158,3 @@ test('paid preflight escrow ceiling uses the protocol balance type, not a 20-FLO
   assert.match(DIRECT_AUTO, /FLOP_AUTO_MAX_ESCROW \?\? '340282366920938463463\.374607431768211455'/);
   assert.match(PAID_GUARD, /FLOP_MAX_TEST_ESCROW_FLOP \?\? '340282366920938463463\.374607431768211455'/);
 });
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

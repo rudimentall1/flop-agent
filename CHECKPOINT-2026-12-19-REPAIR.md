@@ -381,3 +381,10 @@ Validation remains 161/161 tests passed. This newest preflight-offer injection i
 - Kept the existing recovery fee cap unchanged. The last completed recovery scan took about 28 seconds, but skipped expired channels because estimated timeout fee was 1.356254 FLOP against per-channel caps of 0.15–0.245 FLOP. This is a separate economic decision, not a connection/lock timeout.
 - Corrected the repository deployment example to the already active 120-second per-turn LongSession timeout.
 - Validation: 162/162 tests passed. No manual timeout/refund/close transaction was submitted. All five timers remain enabled.
+
+## 2026-12-21 follow-up — direct preflight RPC retry budget
+
+- The next autopilot attempt exposed the same unbounded-wait pattern in direct-status: eight outer connection attempts wrapped SDK 0.17.2, which already performs three bounded handshakes per call, followed by eight finalized-state retries. Each loop repeated an external network-head lookup.
+- Direct preflight now calls SDK connectFlopApi with its supported 12-second readiness timeout and uses at most two outer backend/endpoint attempts. Network-head reference is fetched once per connection pass. Finalized account and Agent voucher reads use at most two attempts, reuse one network-head reference, and fetch both account records in parallel at the same finalized hash.
+- This is a read/preflight-only optimization; it does not weaken signed-offer, genesis, model, enclave, endpoint, calibration, finalized-state, wallet-ownership, or voucher verification. Paid-session wall timeout and 120-second inference turn budget are unchanged.
+- Validation after the change: **164/164 tests passed**.

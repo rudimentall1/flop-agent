@@ -156,5 +156,3 @@ export function scorePoolCandidate({ httpStatus, freeSlots, minEscrow, freeBalan
   const eligible = httpStatus === 200 && slots > 0 && affordable && !quarantined;
   return { score: Number(score.toFixed(3)), eligible, affordable, affordabilityKnown, reliabilityKnown, reliability: rel, reliabilityPenalty, statusPenalty };
 }
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

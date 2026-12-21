@@ -484,3 +484,13 @@ The automatic failover was exercised by `flop-recover.service`: PublicNode timed
 ## 2026-12-21 preflight field-name regression
 
 A post-commit integration regression test exposed a property-name mismatch in the `assertPaidPreflight` call: `catalogMinEscrow` was passed, while the guard expects `catalogMinEscrowFlop`. This caused catalog/signed minimum reconciliation to receive a missing catalog value. Corrected the caller to pass `catalogMinEscrowFlop: state.catalogMinEscrowFlop`; added a source-level integration assertion so this wiring cannot silently drift again. The escrow amount remains the reconciled signed/catalog minimum, never the route-search ceiling.
+
+
+## 2026-12-21 — Bound read-only RPC cleanup
+
+- Root cause of the preflight process sticking after RPC/WebSocket failures: cleanup awaited `api.disconnect()` without a deadline. A dead socket could leave the read-only `direct-status` child waiting indefinitely while its parent held the shared autopilot lock.
+- Added a 2-second bounded disconnect helper and used it for failed RPC endpoint handshakes, preflight errors, successful preflight completion, and paid-session final cleanup. The helper is isolated in `rpc-cleanup.mjs`.
+- Added behavioral tests for a disconnect promise that never resolves, a normal close, and a close error.
+- Deployed to `/opt/flop-agent`; source hashes match `/opt/flop-agent-gitwork`. Full supported `npm test`: **174/174 passed**.
+- All five FLOP timers remain active. The autopilot restarted at 09:53:26 UTC and its Qwen3-14B read-only `direct-status` probe was still actively processing at the last check (about 1m36s); no paid channel-opening transaction was submitted by this fix. Live route completion, cooperative settlement, and Agent Voucher delta remain unverified.
+- GitHub `main` contains the code and regression test through commit `ba5b88b`.

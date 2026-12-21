@@ -111,7 +111,7 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.equal(envValue(feeWindow, 'FLOP_FEE_WINDOW_WAIT_SECONDS'), '0');
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-4b,qwen/qwen3-1.7b,qwen/qwen3-14b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
-  assert.ok(17 * 60 <= 1020, 'signed offer window covers all 17 turns at the configured 60-second timeout');
+  assert.ok(17 * 120 <= 2040, 'signed offer window covers all 17 turns at the configured 120-second timeout');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS > 2040/);
   assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
   assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);

@@ -11,14 +11,11 @@ test('direct preflight bounds SDK RPC connection and avoids nested eight-attempt
   assert.doesNotMatch(connect, /attempt\s*<\s*8/);
 });
 
-test('finalized account and voucher reads use at most two attempts and one network-head reference', () => {
+test('finalized account and voucher reads reuse one validated snapshot with bounded parallel reads', () => {
   const read = source.slice(source.indexOf('async function readConsistentFinalizedState'), source.indexOf('async function connectAndPreflight'));
-  assert.match(read, /attempt\s*<\s*2/);
-  assert.doesNotMatch(read, /attempt\s*<\s*8/);
-  assert.match(read, /const reference = await networkHeadReference\(\);[\s\S]*for \(let attempt/);
-  assert.match(read, /Promise\.all\(\[\s*apiAt\.query\.system\.account\(address\),\s*apiAt\.query\.assets\.account\(AGENT_VOUCHER_ASSET_ID, address\)\s*,?\s*\]\);/);
+  assert.match(read, /snapshot\.finalizedHash/);
+  assert.doesNotMatch(read, /getFinalizedHead|networkHeadReference/);
+  assert.match(read, /withRpcReadTimeout\(apiAt\.query\.system\.account\(address\), 'agent balance'\)/);
+  assert.match(read, /withRpcReadTimeout\(apiAt\.query\.assets\.account\(AGENT_VOUCHER_ASSET_ID, address\), 'Agent voucher balance'\)/);
+  assert.match(source, /const RPC_READ_TIMEOUT_MS = 8_000/);
 });
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]
-
-Note: you've used 86% of this month's Desktop Commander usage. Visit https://mcp.desktopcommander.app/ to learn more about usage and resets.

@@ -370,5 +370,3 @@ The 07:27 UTC attempt on miner 5G3qHo… / m07.flopmesh.com also failed before c
 The runner now merges the exact verified preflight-signed offer into the SDK runtime offer list as a fallback, while still checking miner/model/enclave identity and querying the chain to reject a used nonce. The same fallback is available through requestOffer when the indexer returns no offer. It does not permit unsigned bare opens.
 
 Validation remains 161/161 tests passed. This newest preflight-offer injection is published on GitHub main. A new run after this last change has not yet been verified.
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

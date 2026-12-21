@@ -533,7 +533,7 @@ export function isKnownOrphanedOpenEvidence(state, journal, owner = "5CwFhhZoS2L
     const note = String(record.note ?? '');
     const turns = Number(record.turns ?? 0);
     if (!channel || !miners.has(String(record.miner)) || String(record.state).toLowerCase() !== 'orphaned' ||
-        record.claim?.cooperative === true || !/turn failed|no verified turns|timed out|queue deadline/i.test(note) ||
+        record.claim?.cooperative === true || !/turn failed|no verified turns|timed out|queue deadline|not live in this process/i.test(note) ||
         !Number.isSafeInteger(turns) || turns < 0) return false;
     const opened = (journal.entries ?? []).some(entry => entry.kind === 'open' && entry.status === 'succeeded' &&
       String(entry.channel ?? '').toLowerCase() === channel && /^0x[0-9a-f]{64}$/i.test(String(entry.txHash ?? '')));

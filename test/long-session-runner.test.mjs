@@ -209,16 +209,16 @@ test('multi-turn workflow rejects missing or empty prior assistant results inste
 });
 
 
-test('17-turn plan respects the 1800-second work window and 3600-second signed offer ceiling', () => {
+test('17-turn plan respects the 120-second per-turn budget and 3600-second signed offer ceiling', () => {
   assert.equal(LONG_SESSION_TARGET_TURNS, 17);
-  assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 60);
+  assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 120);
   assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
   assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
-  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 180);
-  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 60 });
+  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 360);
+  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 120 });
   assert.throws(() => validateLongSessionPlan({ maxTurns: 18 }), /between 3 and 17/);
-  assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 60 }).turnTimeoutSeconds, 60);
-  assert.throws(() => validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 61 }), /1020 seconds/);
+  assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 120 }).turnTimeoutSeconds, 120);
+  assert.throws(() => validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 121 }), /2040 seconds/);
 });
 
 
@@ -616,5 +616,3 @@ test('initial LongSession.open retries only after a fresh nonce and conclusive f
     refreshOffers: async () => [], journal: noFreshJournal, api: {},
   }), /fresh signed-offer retry limit 3 reached/);
 });
-
-[executed on device: Gensyn2.play2go.cloud (bad1f085-4eb4-4f3f-8d36-17d66a56514d)]

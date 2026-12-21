@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { disconnectApi } from '../rpc-cleanup.mjs';
 
-const source = readFileSync(new URL('../direct-testnet.mjs', import.meta.url), 'utf8');
+test('disconnect cleanup returns when a dead WebSocket never completes its close handshake', async () => {
+  const started = Date.now();
+  await disconnectApi({ disconnect: () => new Promise(() => {}) }, 15);
+  assert.ok(Date.now() - started < 250);
+});
 
-test('RPC cleanup never waits indefinitely for a dead WebSocket disconnect handshake', () => {
-  assert.ok(source.includes('async function disconnectApi(api, timeoutMs = 2_000)'));
-  const helper = source.slice(source.indexOf('async function disconnectApi'), source.indexOf('async function connectWithRetry'));
-  assert.ok(helper.includes('Promise.race'));
-  assert.ok(helper.includes('setTimeout(resolve, timeoutMs)'));
-  assert.ok(source.includes('await disconnectApi(api)'));
-  assert.ok(!source.includes('await api?.disconnect().catch'));
-  assert.ok(!source.includes('await api.disconnect().catch'));
+test('disconnect cleanup waits for a normal close and absorbs close errors', async () => {
+  let closed = false;
+  await disconnectApi({ disconnect: async () => { closed = true; } }, 100);
+  assert.equal(closed, true);
+  await disconnectApi({ disconnect: async () => { throw new Error('socket already closed'); } }, 100);
 });

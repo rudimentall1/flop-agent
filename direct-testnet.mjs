@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { rpcEndpointCandidates } from './rpc-failover.mjs';
+import { disconnectApi } from './rpc-cleanup.mjs';
 import { isEndpointQuarantined, isMinerQuarantined, isMinerModelQuarantined, isPrelockNetworkBackoffActive, quarantineMiner, readMinerQuarantine, recordEndpointFailure, scorePoolCandidate } from './miner-pool.mjs';
 import { assertPaidPreflight, estimateSettlementFee, paidGuardConfig, reconcileMinimumEscrow, resolvePreflightGuardEscrow } from './paid-preflight-guard.mjs';
 import path from 'node:path';
@@ -409,17 +410,6 @@ function withRpcReadTimeout(promise, label) {
       timer = setTimeout(() => reject(new Error(`RPC read timed out: ${label}`)), RPC_READ_TIMEOUT_MS);
     }),
   ]).finally(() => clearTimeout(timer));
-}
-
-async function disconnectApi(api, timeoutMs = 2_000) {
-  if (!api?.disconnect) return;
-  let timer;
-  const disconnect = Promise.resolve().then(() => api.disconnect()).catch(() => {});
-  await Promise.race([
-    disconnect,
-    new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
-  ]);
-  clearTimeout(timer);
 }
 
 async function connectWithRetry(connectFlopApi, rpcEndpoint, readOnly) {

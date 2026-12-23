@@ -83,7 +83,10 @@ export function nextFaucetClaimAction(state, now = Date.now(), retryAfterMs = 30
   }
   if (status === 'refused' && state.result?.reason === 'faucet_busy') {
     const retryMs = Math.max(60 * 1_000, Number(state.result.retryAfterSeconds ?? 1) * 1_000);
-    return now - lastAttemptAt >= retryMs ? 'claim' : 'wait';
+    // Edge/proxy queue busy: resend the exact signed claim (same nonce/signature).
+    // An inner Faucet queue refusal consumes the nonce and requires a new claim.
+    const action = state.result.queue === 'busy' ? 'reconcile' : 'claim';
+    return now - lastAttemptAt >= retryMs ? action : 'wait';
   }
   // Official rules (flop.network/llms.txt, Testnet Faucet Agent Claims):
   // daily_cap -> wait retryAfterSeconds / details.nextFreeAt and repeat the SAME nonce.

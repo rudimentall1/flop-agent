@@ -211,7 +211,8 @@ test('autopilot running transition preserves prior safety state instead of dropp
 
 test('LongSession preflight fetches an SDK-consumable signed offer before opening', () => {
   assert.match(DIRECT_TESTNET, /sdk_request_offer_start/);
-  assert.match(DIRECT_TESTNET, /const originalRequestOffer = runtime\.requestOffer\.bind\(runtime\)/);
+  assert.match(DIRECT_TESTNET, /const longSessionRuntime = await createLongSessionRuntime\(\{/);
+  assert.match(DIRECT_TESTNET, /requestedOffers = await longSessionRuntime\.requestOffer\(\)/);
   assert.match(DIRECT_TESTNET, /no fresh SDK-signed offer.*refusing a bare open/);
 });
 

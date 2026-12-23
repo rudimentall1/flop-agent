@@ -472,6 +472,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
   preflightProgress('sdk_imports_start');
   const { connectFlopApi } = await import(sdk.sdkUrl);
   const { createDirectSessionRuntime } = await import(sdk.directRuntimeUrl);
+  const { createLongSessionRuntime } = await import(new URL('./compute-channel/long-session-chain.js', sdk.sdkUrl).href);
   const { fetchProvenSessionInfo } = await import(sdk.peerInfoUrl);
   const { SessionKey } = await import(new URL('./compute-channel/crypto.js', sdk.sdkUrl).href);
   const { signOfferAcceptance } = await import(new URL('./compute-channel/offers.js', sdk.sdkUrl).href);
@@ -793,11 +794,15 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         ).sort(offerSort);
         let requestedEligibleOffers = [];
         if (process.env.FLOP_USE_LONG_SESSION === '1') {
-          if (typeof runtime.requestOffer !== 'function') { failures.push(`${miner}: SDK runtime has no POST /session/offer method; refusing a bare open`); continue; }
           preflightProgress('sdk_request_offer_start', { miner });
-          const originalRequestOffer = runtime.requestOffer.bind(runtime);
           let requestedOffers = [];
-          try { requestedOffers = await originalRequestOffer(); }
+          try {
+            const longSessionRuntime = await createLongSessionRuntime({
+              api, miner, endpoint, indexerUrl: activeIndexerUrl,
+              turnTimeoutSeconds: LONG_SESSION_TURN_TIMEOUT_SECONDS,
+            });
+            requestedOffers = await longSessionRuntime.requestOffer();
+          }
           catch (error) { failures.push(`${miner}: SDK POST /session/offer failed: ${error.message}`); continue; }
           requestedEligibleOffers = requestedOffers.filter(item => {
             const offer = item?.offer;

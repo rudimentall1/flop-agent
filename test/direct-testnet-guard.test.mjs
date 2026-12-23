@@ -642,12 +642,19 @@ test('honors Cloudflare 429 Retry-After for signed Faucet claims', async () => {
   assert.equal(nextFaucetClaimAction({ ...limited, lastAttemptAt: now - 3600_000 }, now), 'claim');
 });
 
-test('retries faucet_busy at the server Retry-After with a 60-second safety floor', async () => {
+test('edge queue faucet_busy retries the same signed claim after Retry-After', async () => {
   const { nextFaucetClaimAction } = await import('../direct-testnet-guard.mjs');
   const now = 7_000_000;
-  const busy = { status: 'refused', attempts: 1, lastAttemptAt: now - 30_000, result: { reason: 'faucet_busy', retryAfterSeconds: 27 } };
+  const busy = { status: 'refused', attempts: 1, nonce: '100', signature: '0xabc', lastAttemptAt: now - 30_000, result: { reason: 'faucet_busy', queue: 'busy', retryAfterSeconds: 27 } };
   assert.equal(nextFaucetClaimAction(busy, now), 'wait');
-  assert.equal(nextFaucetClaimAction({ ...busy, lastAttemptAt: now - 60_000 }, now), 'claim');
+  assert.equal(nextFaucetClaimAction({ ...busy, lastAttemptAt: now - 60_000 }, now), 'reconcile');
+});
+
+test('faucet_busy without edge queue marker consumes nonce and requests a higher nonce', async () => {
+  const { nextFaucetClaimAction } = await import('../direct-testnet-guard.mjs');
+  const now = 7_000_000;
+  const busy = { status: 'refused', attempts: 1, nonce: '100', lastAttemptAt: now - 60_000, result: { reason: 'faucet_busy', retryAfterSeconds: 27 } };
+  assert.equal(nextFaucetClaimAction(busy, now), 'claim');
 });
 
 test('honors Cloudflare Faucet Retry-After without sending another request early', async () => {

@@ -218,7 +218,7 @@ test('17-turn plan respects the 120-second per-turn budget and 3600-second signe
   assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
   assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
   assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 360);
-  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 512, turnTimeoutSeconds: 120 });
+  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 17, maxTokens: 1024, turnTimeoutSeconds: 120 });
   assert.throws(() => validateLongSessionPlan({ maxTurns: 18 }), /between 3 and 17/);
   assert.equal(validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 120 }).turnTimeoutSeconds, 120);
   assert.throws(() => validateLongSessionPlan({ maxTurns: 17, turnTimeoutSeconds: 121 }), /2040 seconds/);

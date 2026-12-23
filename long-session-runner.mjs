@@ -450,7 +450,7 @@ export function longSessionRequestId(taskHash, runId, step) {
   return `flop-${taskHash}-${runId}-step-${step}`;
 }
 
-export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 512, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS } = {}) {
+export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 1024, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS } = {}) {
   if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > LONG_SESSION_PHASES.length) {
     throw new Error(`LongSession maxTurns must be between 3 and ${LONG_SESSION_PHASES.length}`);
   }
@@ -725,7 +725,7 @@ export async function adoptOrphanedOpenChannel({ candidate, longSession, journal
 export async function runLongSessionTask({
   state, ask, model, sdk, maxFeeMultiplierRaw, dailyCapRaw,
   reportDir = '/opt/flop-agent/reports', journalRoot = '/root/.flop/long-session-journals',
-  maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 512, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS, fetchImpl = fetch,
+  maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 1024, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS, fetchImpl = fetch,
 }) {
   ({ maxTurns, maxTokens, turnTimeoutSeconds } = validateLongSessionPlan({ maxTurns, maxTokens, turnTimeoutSeconds }));
   if (!state?.api || !state?.pair || !state?.identity || !state?.miner || !state?.endpoint) {

@@ -482,12 +482,13 @@ test('merges official explorer reliability as fallback while preserving mailbox 
   assert.equal(merged.get('explorer-miner').settledCount, 20);
 });
 
-test('scores official explorer reliability fields and rejects upheld fraud or disputes', async () => {
+test('scores official explorer reliability fields; only upheld fraud is a hard exclusion', async () => {
   const { minerReliabilityScore } = await import('../direct-testnet-guard.mjs');
   const good = { settledCount: 180, timeoutCount: 30, voidedCount: 0, forceOpenExpiredCount: 0, offerOpenFailedCount: 11, disputesOpened: 0, fraudUpheld: 0, ghost: { issued: 100, completed: 100, expired: 0, incorrect: 0 } };
   assert.ok(minerReliabilityScore(good) > 0.55);
   assert.equal(minerReliabilityScore({ ...good, fraudUpheld: 1 }), -10);
-  assert.equal(minerReliabilityScore({ ...good, disputesOpened: 1 }), -10);
+  assert.ok(minerReliabilityScore({ ...good, disputesOpened: 1 }) > 0.55);
+  assert.ok(minerReliabilityScore({ ...good, disputesOpened: 1 }) < minerReliabilityScore(good));
 });
 
 

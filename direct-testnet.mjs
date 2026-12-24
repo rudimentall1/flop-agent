@@ -200,11 +200,11 @@ function parseAskArgs(args) {
 
 const MAILBOX_EXPIRY_BUCKET = 25n;
 const MAILBOX_PAGE_ATTEMPTS = 4;
-async function fetchOfferPage(url, indexerUrl) {
+async function fetchOfferPage(url, indexerUrl, fetchImpl = fetch) {
   let lastError;
   for (let attempt = 1; attempt <= MAILBOX_PAGE_ATTEMPTS; attempt += 1) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(15000) });
       if (response.ok) return await response.json();
       lastError = new Error(`${indexerUrl} returned HTTP ${response.status}`);
       if (![429, 500, 502, 503, 504].includes(response.status)) throw lastError;
@@ -255,9 +255,7 @@ export async function fetchAllOfferRows(indexerUrl, modelHash, minExpiry, { fetc
     url.searchParams.set('minExpiry', bucketedExpiry.toString());
     url.searchParams.set('limit', String(pageSize));
     url.searchParams.set('offset', String(offset));
-    const response = await fetchImpl(url, { signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error(`${indexerUrl} returned HTTP ${response.status}`);
-    const page = await response.json();
+    const page = await fetchOfferPage(url, indexerUrl, fetchImpl);
     const data = Array.isArray(page.data) ? page.data : [];
     rows.push(...data);
     if (page.pagination?.hasMore !== true || data.length === 0) break;

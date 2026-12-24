@@ -14,6 +14,18 @@ test('keeps ambiguous paid operations in reconciliation with a slow retry', () =
   assert.equal(nextAutopilotDelayMs({ status: 'manual_reconcile_required' }, 1000), 300000);
 });
 
+test('does not spin when a stale retryAt is already in the past', () => {
+  assert.equal(nextAutopilotDelayMs({ status: 'blocked', retryAt: new Date(500).toISOString() }, 1000), 15000);
+});
+
 test('retries a clean pre-submit failure without waiting for a daily schedule', () => {
   assert.equal(nextAutopilotDelayMs({ status: 'blocked' }, 1000), 15000);
+});
+
+test('keeps an interrupted in-flight cycle on the reconciliation path', () => {
+  assert.equal(nextAutopilotDelayMs({ status: 'running' }, 1000), 300000);
+});
+
+test('uses a short retry for an unknown state instead of permanently stopping', () => {
+  assert.equal(nextAutopilotDelayMs({ status: 'unexpected_new_state' }, 1000), 30000);
 });

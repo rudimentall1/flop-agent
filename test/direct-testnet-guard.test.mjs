@@ -297,7 +297,7 @@ test('requires exact explicit escrow confirmation', () => {
 });
 
 
-test('joins official mailbox offers only to ready matching FLOPMesh endpoint ads', () => {
+test('joins matching mailbox offers to endpoint ads even when cached readiness is stale', () => {
   const offer = (miner, modelHash = '0xmodel') => ({
     offer: { miner, modelHash, minEscrow: '3000000000000000000', maxDuration: '1200', expiry: '600100', maxTurns: 1024 },
     minerSignature: 'signed', onChainFacts: { reliability: { settledCount: 20 } },
@@ -312,9 +312,10 @@ test('joins official mailbox offers only to ready matching FLOPMesh endpoint ads
     [ad('ready'), ad('not-ready', { ready: false }), ad('wrong-model')],
     'qwen/qwen3-4b', '0xmodel',
   );
-  assert.equal(joined.length, 1);
-  assert.equal(joined[0].offer.miner, 'ready');
+  assert.equal(joined.length, 2);
+  assert.deepEqual(joined.map(item => item.offer.miner), ['ready', 'not-ready']);
   assert.equal(joined[0].endpoint, 'https://ready.example');
+  assert.equal(joined[1].endpoint, 'https://not-ready.example');
   assert.equal(joined[0].recommendedEscrowFlop, '5.0');
   assert.equal(joined[0].onChainFacts.reliability.settledCount, 20);
 });
@@ -450,10 +451,10 @@ test('does not impose a subjective reliability floor on autonomous routing', asy
   assert.deepEqual(selected.map(x => x.offer.miner), ['weak', 'strong']);
 });
 
-test('uses the maximum of offer minimum, endpoint minimum and recommended escrow', async () => {
+test('uses signed and endpoint minimum escrow but not an advisory recommendation', async () => {
   const { effectiveOfferEscrow, effectivePreflightEscrow } = await import('../direct-testnet-guard.mjs');
-  assert.equal(effectiveOfferEscrow({ offer: { minEscrow: '3000000000000000000' }, minEscrowFlop: '4.5', recommendedEscrowFlop: '5' }), 5_000_000_000_000_000_000n);
-  assert.equal(effectivePreflightEscrow({ min_escrow_flop: '3.1', endpoint_min_escrow_flop: '3.2', endpoint_recommended_escrow_flop: '3.5' }), 3_500_000_000_000_000_000n);
+  assert.equal(effectiveOfferEscrow({ offer: { minEscrow: '3000000000000000000' }, minEscrowFlop: '4.5', recommendedEscrowFlop: '5' }), 4_500_000_000_000_000_000n);
+  assert.equal(effectivePreflightEscrow({ min_escrow_flop: '3.1', endpoint_min_escrow_flop: '3.2', endpoint_recommended_escrow_flop: '3.5' }), 3_200_000_000_000_000_000n);
 });
 
 

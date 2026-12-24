@@ -6,7 +6,6 @@ const ROOT = process.env.FLOP_AGENT_ROOT ?? '/opt/flop-agent';
 const STATE_FILE = process.env.FLOP_AUTO_STATE_FILE ?? '/root/.flop/direct-auto-state.json';
 const RUNNER = process.env.FLOP_DIRECT_AUTO_SCRIPT ?? 'direct-auto.mjs';
 let stopping = false;
-let activeChild = null;
 let sleepResolve = null;
 
 function readState() {
@@ -37,25 +36,21 @@ function runCycle() {
       env: process.env,
       stdio: 'inherit',
     });
-    activeChild = child;
     let settled = false;
     const finish = result => {
       if (settled) return;
       settled = true;
-      if (activeChild === child) activeChild = null;
       resolve(result);
     };
     child.once('error', error => finish({ code: null, error: error.message }));
     child.once('close', code => finish({ code }));
-    if (stopping) child.kill('SIGTERM');
   });
 }
 
 function requestStop(signal) {
   if (stopping) return;
   stopping = true;
-  console.log(`[autopilot-loop] received ${signal}; stopping after current child exits`);
-  if (activeChild && !activeChild.killed) activeChild.kill('SIGTERM');
+  console.log(`[autopilot-loop] received ${signal}; will finish the active paid cycle before stopping`);
   sleepResolve?.();
 }
 

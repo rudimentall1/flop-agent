@@ -47,7 +47,6 @@ function runCycle() {
     };
     child.once('error', error => finish({ code: null, error: error.message }));
     child.once('close', code => finish({ code }));
-    if (stopping) child.kill('SIGTERM');
   });
 }
 
@@ -55,7 +54,6 @@ function requestStop(signal) {
   if (stopping) return;
   stopping = true;
   console.log(`[autopilot-loop] received ${signal}; stopping after current child exits`);
-  if (activeChild && !activeChild.killed) activeChild.kill('SIGTERM');
   sleepResolve?.();
 }
 
@@ -76,7 +74,9 @@ while (!stopping) {
     state = null;
   }
 
-  const delayMs = nextAutopilotDelayMs(state, Date.now());
+  const delayMs = result.error || result.code !== 0
+    ? 30_000
+    : nextAutopilotDelayMs(state, Date.now());
   console.log(JSON.stringify({
     event: 'cycle_finished',
     childExitCode: result.code,

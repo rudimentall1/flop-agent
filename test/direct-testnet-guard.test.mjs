@@ -297,7 +297,7 @@ test('requires exact explicit escrow confirmation', () => {
 });
 
 
-test('joins official mailbox offers only to ready matching FLOPMesh endpoint ads', () => {
+test('joins matching mailbox offers to endpoint ads even when cached readiness is stale', () => {
   const offer = (miner, modelHash = '0xmodel') => ({
     offer: { miner, modelHash, minEscrow: '3000000000000000000', maxDuration: '1200', expiry: '600100', maxTurns: 1024 },
     minerSignature: 'signed', onChainFacts: { reliability: { settledCount: 20 } },
@@ -312,20 +312,23 @@ test('joins official mailbox offers only to ready matching FLOPMesh endpoint ads
     [ad('ready'), ad('not-ready', { ready: false }), ad('wrong-model')],
     'qwen/qwen3-4b', '0xmodel',
   );
-  assert.equal(joined.length, 1);
-  assert.equal(joined[0].offer.miner, 'ready');
+  assert.equal(joined.length, 2);
+  assert.deepEqual(joined.map(item => item.offer.miner), ['ready', 'not-ready']);
   assert.equal(joined[0].endpoint, 'https://ready.example');
+  assert.equal(joined[1].endpoint, 'https://not-ready.example');
   assert.equal(joined[0].recommendedEscrowFlop, '5.0');
   assert.equal(joined[0].onChainFacts.reliability.settledCount, 20);
 });
 
-test('filters candidates whose endpoint-recommended escrow exceeds the wallet cap', () => {
+test('endpoint recommendation is advisory; only signed and catalog minimum escrow is mandatory', async () => {
   const row = {
     offer: { miner: 'expensive', minEscrow: '3000000000000000000', maxDuration: '1200', expiry: '600100', maxTurns: 1024 },
     endpoint: 'https://expensive.example', model_slug: 'qwen/qwen3-4b', routable: true, capacity_fits: true,
     recommendedEscrowFlop: '15.47',
   };
-  assert.deepEqual(selectRoutableOffers([row], 'qwen/qwen3-4b', 5_000_000_000_000_000_000n, 1200, 600000n), []);
+  const { effectiveOfferEscrow } = await import('../direct-testnet-guard.mjs');
+  assert.equal(effectiveOfferEscrow(row), 3_000_000_000_000_000_000n);
+  assert.equal(selectRoutableOffers([row], 'qwen/qwen3-4b', 5_000_000_000_000_000_000n, 1200, 600000n).length, 1);
 });
 
 
@@ -448,10 +451,10 @@ test('does not impose a subjective reliability floor on autonomous routing', asy
   assert.deepEqual(selected.map(x => x.offer.miner), ['weak', 'strong']);
 });
 
-test('uses the maximum of offer minimum, endpoint minimum and recommended escrow', async () => {
+test('uses signed and endpoint minimum escrow but not an advisory recommendation', async () => {
   const { effectiveOfferEscrow, effectivePreflightEscrow } = await import('../direct-testnet-guard.mjs');
-  assert.equal(effectiveOfferEscrow({ offer: { minEscrow: '3000000000000000000' }, minEscrowFlop: '4.5', recommendedEscrowFlop: '5' }), 5_000_000_000_000_000_000n);
-  assert.equal(effectivePreflightEscrow({ min_escrow_flop: '3.1', endpoint_min_escrow_flop: '3.2', endpoint_recommended_escrow_flop: '3.5' }), 3_500_000_000_000_000_000n);
+  assert.equal(effectiveOfferEscrow({ offer: { minEscrow: '3000000000000000000' }, minEscrowFlop: '4.5', recommendedEscrowFlop: '5' }), 4_500_000_000_000_000_000n);
+  assert.equal(effectivePreflightEscrow({ min_escrow_flop: '3.1', endpoint_min_escrow_flop: '3.2', endpoint_recommended_escrow_flop: '3.5' }), 3_200_000_000_000_000_000n);
 });
 
 
@@ -479,12 +482,13 @@ test('merges official explorer reliability as fallback while preserving mailbox 
   assert.equal(merged.get('explorer-miner').settledCount, 20);
 });
 
-test('scores official explorer reliability fields and rejects upheld fraud or disputes', async () => {
+test('scores official explorer reliability fields; only upheld fraud is a hard exclusion', async () => {
   const { minerReliabilityScore } = await import('../direct-testnet-guard.mjs');
   const good = { settledCount: 180, timeoutCount: 30, voidedCount: 0, forceOpenExpiredCount: 0, offerOpenFailedCount: 11, disputesOpened: 0, fraudUpheld: 0, ghost: { issued: 100, completed: 100, expired: 0, incorrect: 0 } };
   assert.ok(minerReliabilityScore(good) > 0.55);
   assert.equal(minerReliabilityScore({ ...good, fraudUpheld: 1 }), -10);
-  assert.equal(minerReliabilityScore({ ...good, disputesOpened: 1 }), -10);
+  assert.ok(minerReliabilityScore({ ...good, disputesOpened: 1 }) > 0.55);
+  assert.ok(minerReliabilityScore({ ...good, disputesOpened: 1 }) < minerReliabilityScore(good));
 });
 
 
@@ -1172,4 +1176,41 @@ test('manual reconciliation state reaches the runner journal reconciliation path
     assert.equal(directAutoProbeDecision({ status }, now).run, false);
     assert.equal(evaluateDirectAutoRun({ freeBalance: 20n, escrow: 1n, openFee: 1n, maxOpenFee: 2n, reserve: 0n, dailySpent: 0n, dailyCap: 5n, state: { status }, now }).run, false);
   }
+});
+
+
+test('an open dispute alone does not disqualify a miner; upheld fraud still does', () => {
+  const row = miner => ({ offer: { miner, minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, endpoint: 'https://miner.example', model_slug: 'qwen/qwen3-4b', routable: true, capacity_fits: true, capacity_free_slots: 1 });
+  const rows = [row('open-dispute'), row('upheld-fraud')];
+  const reliability = new Map([
+    ['open-dispute', { settledCount: 10, disputeCount: 1, fraudCount: 0 }],
+    ['upheld-fraud', { settledCount: 10, disputeCount: 0, fraudCount: 1 }],
+  ]);
+  assert.deepEqual(selectRoutableOffers(rows, 'qwen/qwen3-4b', 1000n, 1200, 580000n, reliability).map(item => item.offer.miner), ['open-dispute']);
+});
+
+test('endpoint directory readiness and cached capacity are hints, not final eligibility gates', () => {
+  const modelHash = '0xmodel';
+  const offer = { offer: { miner: 'stale-ad', modelHash, minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, minerSignature: 'signed' };
+  const ad = { miner: 'stale-ad', modelHash, endpoint: 'https://stale-ad.example', ready: false, gasPaused: true, capacity_fits: false, capacity_free_slots: 0 };
+  const [candidate] = mergeMailboxOffersWithEndpointAds([offer], [ad], 'qwen/qwen3-4b', modelHash);
+  assert.equal(candidate.endpoint, ad.endpoint);
+  assert.equal(candidate.capacity_free_slots, 0);
+  assert.equal(candidate.capacity_fits, true);
+});
+
+
+test('mailbox pagination continues beyond the first 1000 offers', async () => {
+  const { fetchAllOfferRows } = await import('../direct-testnet.mjs');
+  const offsets = [];
+  const rows = await fetchAllOfferRows('https://indexer.example', '0xmodel', 100n, {
+    fetchImpl: async url => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      offsets.push(offset);
+      const data = Array.from({ length: Math.min(100, 1100 - offset) }, (_, index) => ({ id: offset + index }));
+      return new Response(JSON.stringify({ data, pagination: { hasMore: offset + data.length < 1100, limit: 100, total: 1100 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  assert.equal(rows.length, 1100);
+  assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
 });

@@ -202,21 +202,23 @@ export function minerReliabilityScore(stats) {
   const disputes = Math.max(0, Number(stats.disputeCount ?? stats.disputesOpened ?? 0));
   const fraud = Math.max(0, Number(stats.fraudCount ?? stats.fraudUpheld ?? 0));
   const sample = settled + timeouts + voided + expired;
-  if (fraud > 0 || disputes > 0) return -10;
+  if (fraud > 0) return -10;
   if (sample === 0) return -0.5;
   const p = settled / sample;
   const z = 1.96;
   const z2 = z * z;
   const lower = (p + z2 / (2 * sample) - z * Math.sqrt((p * (1 - p) + z2 / (4 * sample)) / sample)) / (1 + z2 / sample);
   const failedOpenRate = failedOpens / Math.max(1, settled + failedOpens);
-  return lower - 0.05 * failedOpenRate;
+  // Open disputes are a weak reputation signal, not proof of fraud or protocol ineligibility.
+  const disputePenalty = Math.min(0.10, disputes / Math.max(1, sample) * 0.10);
+  return lower - 0.05 * failedOpenRate - disputePenalty;
 }
 
 export function effectiveOfferEscrow(row) {
   const offerMin = BigInt(row.offer.minEscrow);
   const directoryMin = row.minEscrowFlop == null ? 0n : parseFlopAmount(String(row.minEscrowFlop));
-  const recommended = row.recommendedEscrowFlop == null ? 0n : parseFlopAmount(String(row.recommendedEscrowFlop));
-  return [offerMin, directoryMin, recommended].reduce((max, value) => value > max ? value : max, 0n);
+  // Directory recommendations are advisory. Only the signed offer and explicit directory minimum are mandatory.
+  return offerMin > directoryMin ? offerMin : directoryMin;
 }
 
 export function mergeMailboxOffersWithEndpointAds(offers, endpointAds, modelSlug, modelHash) {
@@ -229,14 +231,13 @@ export function mergeMailboxOffersWithEndpointAds(offers, endpointAds, modelSlug
     const offer = row?.offer;
     const ad = adsByMiner.get(offer?.miner);
     if (!offer || String(offer.modelHash ?? '').toLowerCase() !== expectedHash || !ad ||
-        ad.ready !== true || ad.gasPaused === true || ad.capacity_fits === false ||
-        Number(ad.capacity_free_slots ?? 0) <= 0 ||
         typeof ad.endpoint !== 'string' || !ad.endpoint.startsWith('https://')) return [];
     return [{
       ...row,
       endpoint: ad.endpoint,
       model_slug: modelSlug,
       routable: true,
+      // Cached directory state is a discovery hint only. The caller verifies live on-chain capacity.
       capacity_fits: true,
       capacity_free_slots: Number(ad.capacity_free_slots ?? 0),
       minEscrowFlop: ad.minEscrowFlop ?? null,
@@ -259,7 +260,7 @@ export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, fi
     try {
       const offer = row?.offer;
       const stats = reliabilityFor(offer?.miner);
-      if (stats && (Number(stats.fraudCount ?? stats.fraudUpheld ?? 0) > 0 || Number(stats.disputeCount ?? stats.disputesOpened ?? 0) > 0)) return false;
+      if (stats && Number(stats.fraudCount ?? stats.fraudUpheld ?? 0) > 0) return false;
       // Reputation scores are not a protocol eligibility rule. Keep unknown/low-history miners eligible.
       // Explicit upheld fraud/dispute evidence remains a separate safety exclusion above.
       return row.routable === true && row.capacity_fits === true &&
@@ -329,7 +330,7 @@ export function isSettledComputeReport(report) {
 }
 
 export function effectivePreflightEscrow(selectedOffer) {
-  const values = [selectedOffer?.min_escrow_flop, selectedOffer?.endpoint_min_escrow_flop, selectedOffer?.endpoint_recommended_escrow_flop]
+  const values = [selectedOffer?.min_escrow_flop, selectedOffer?.endpoint_min_escrow_flop]
     .filter(value => value !== null && value !== undefined)
     .map(value => parseFlopAmount(String(value)));
   if (values.length === 0) throw new Error('preflight did not expose an effective minimum escrow');

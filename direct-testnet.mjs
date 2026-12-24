@@ -244,18 +244,28 @@ async function probeMinerSessionOffer(endpoint, miner = null) {
   return { status: response.status, offer: body };
 }
 
-async function fetchAllOfferRows(indexerUrl, modelHash, minExpiry) {
+export async function fetchAllOfferRows(indexerUrl, modelHash, minExpiry, { fetchImpl = fetch } = {}) {
   const rows = [];
   const bucketedExpiry = (BigInt(minExpiry) / MAILBOX_EXPIRY_BUCKET) * MAILBOX_EXPIRY_BUCKET;
-  for (let offset = 0; offset < 1000; offset += 100) {
+  const pageSize = 100;
+  let offset = 0;
+  while (true) {
     const url = new URL('/api/session-offers', indexerUrl);
     url.searchParams.set('model', modelHash);
     url.searchParams.set('minExpiry', bucketedExpiry.toString());
-    url.searchParams.set('limit', '100');
+    url.searchParams.set('limit', String(pageSize));
     url.searchParams.set('offset', String(offset));
-    const page = await fetchOfferPage(url, indexerUrl);
-    rows.push(...(page.data ?? []));
-    if (!page.pagination?.hasMore) break;
+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error(`${indexerUrl} returned HTTP ${response.status}`);
+    const page = await response.json();
+    const data = Array.isArray(page.data) ? page.data : [];
+    rows.push(...data);
+    if (page.pagination?.hasMore !== true || data.length === 0) break;
+    const reportedLimit = Number(page.pagination?.limit ?? data.length);
+    const advance = Number.isSafeInteger(reportedLimit) && reportedLimit > 0 ? reportedLimit : data.length;
+    offset += advance;
+    const total = Number(page.pagination?.total);
+    if (Number.isSafeInteger(total) && total >= 0 && offset >= total) break;
   }
   return rows;
 }
@@ -607,6 +617,19 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     candidateRows = primaryMerge.rows.map(row => ({ ...row, indexerUrl: INDEXER }));
     let offerSource = INDEXER;
     let discoveryStatus = `primary mailbox: ${mailboxStatus}; endpoint directory: ${endpointDirectoryStatus}`;
+    if (candidateRows.length > 0) {
+      // Keep fallback offers in the same verification queue: primary offers may all fail
+      // later live checks (capacity, nonce, calibration, endpoint proof or fresh SDK signature).
+      try {
+        const fallbackRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
+        const fallbackMerge = mergeOfferFeedsWithEndpointAds({ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint });
+        const supplemental = fallbackMerge.rows.map(row => ({ ...row, indexerUrl: FLOPMESH_INDEXER }));
+        candidateRows = [...candidateRows, ...supplemental];
+        discoveryStatus += `; fallback FLOPMesh supplement: ${fallbackRows.length} rows, ${supplemental.length} matched endpoint ads`;
+      } catch (error) {
+        discoveryStatus += `; fallback FLOPMesh supplement failed: ${error.message}`;
+      }
+    }
     if (candidateRows.length === 0) {
       try {
         const fallbackRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
@@ -657,7 +680,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       .filter(candidate => !isMinerQuarantined(quarantineState, candidate.offer.miner))
       .filter(candidate => !isEndpointQuarantined(quarantineState, candidate.endpoint))
       .filter(candidate => !isMinerModelQuarantined(quarantineState, candidate.offer.miner, model))
-      .filter(candidate => Number(candidate.capacity_free_slots ?? 0) > 0)
+      // Directory slot counts are cached hints. Live finalized capacity is checked per candidate below.
       .filter(candidate => BigInt(candidate.offer.expiry) > minCandidateExpiry);
     preflightProgress('route_candidates_selected', { count: routeCandidates.length });
     const rankedRouteCandidates = routeCandidates.map(candidate => {

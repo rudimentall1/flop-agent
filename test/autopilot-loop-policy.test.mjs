@@ -14,6 +14,10 @@ test('keeps ambiguous paid operations in reconciliation with a slow retry', () =
   assert.equal(nextAutopilotDelayMs({ status: 'manual_reconcile_required' }, 1000), 300000);
 });
 
+test('honors direct-auto waiting retryAt instead of treating stale success as complete', () => {
+  assert.equal(nextAutopilotDelayMs({ status: 'waiting', retryAt: new Date(61000).toISOString() }, 1000), 60000);
+});
+
 test('does not spin when a stale retryAt is already in the past', () => {
   assert.equal(nextAutopilotDelayMs({ status: 'blocked', retryAt: new Date(500).toISOString() }, 1000), 15000);
 });

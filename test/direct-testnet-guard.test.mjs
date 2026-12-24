@@ -407,7 +407,7 @@ test('direct autopilot spends only inside escrow, fee, reserve and daily caps', 
   assert.equal(evaluateDirectAutoRun({ ...base, freeBalance: 5_000_000_000_000_000_000n }).reason, 'insufficient_balance');
   assert.equal(evaluateDirectAutoRun({ ...base, openFee: 60_000_000_000_000_000n }).reason, 'opening_fee_cap');
   assert.equal(evaluateDirectAutoRun({ ...base, dailySpent: 6_000_000_000_000_000_000n }).reason, 'daily_spend_cap');
-  assert.equal(evaluateDirectAutoRun({ ...base, state: { status: 'running' } }).reason, 'manual_reconciliation_required');
+  assert.equal(evaluateDirectAutoRun({ ...base, state: { status: 'running' } }).reason, 'operation_in_progress');
 });
 
 

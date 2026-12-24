@@ -17,7 +17,10 @@ export function nextAutopilotDelayMs(state, now = Date.now()) {
   if (status === 'blocked') {
     if (state?.retryAt) {
       const retryAt = Date.parse(state.retryAt);
-      if (Number.isFinite(retryAt)) return Math.max(CLEAN_RETRY_MS, retryAt - now);
+      if (Number.isFinite(retryAt)) {
+        const remaining = retryAt - now;
+        return remaining > 0 ? remaining : CLEAN_RETRY_MS;
+      }
     }
     return CLEAN_RETRY_MS;
   }

@@ -13,6 +13,5 @@ Nice=5
 ExecStart=/usr/bin/flock -n /run/lock/flop-agent-autopilot.lock /usr/bin/node /opt/flop-agent/autopilot-loop.mjs
 Restart=always
 RestartSec=10
-KillMode=mixed
-TimeoutStopSec=infinity
+TimeoutStopSec=30
 MemoryMax=2G

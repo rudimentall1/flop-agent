@@ -14,7 +14,7 @@ export function nextAutopilotDelayMs(state, now = Date.now()) {
     return RECONCILE_RETRY_MS;
   }
 
-  if (status === 'blocked') {
+  if (status === 'blocked' || status === 'waiting') {
     if (state?.retryAt) {
       const retryAt = Date.parse(state.retryAt);
       if (Number.isFinite(retryAt)) {

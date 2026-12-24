@@ -10,6 +10,8 @@ legacy timer. For continuous paid work, install and enable
 
 ```sh
 cp deploy/systemd/units/flop-agent-autopilot-loop.service /etc/systemd/system/
+mkdir -p /etc/systemd/system/flop-agent-autopilot-loop.service.d
+cp deploy/systemd/dropin/flop-agent-autopilot-loop.service.d/*.conf /etc/systemd/system/flop-agent-autopilot-loop.service.d/
 systemctl daemon-reload
 systemctl disable --now flop-agent-autopilot.timer
 systemctl enable --now flop-agent-autopilot-loop.service
@@ -17,7 +19,9 @@ systemctl enable --now flop-agent-autopilot-loop.service
 
 The loop runs one `direct-auto.mjs` cycle at a time. After a confirmed settlement it
 starts the next cycle after 2 seconds. A clean pre-submit block retries after 15 seconds
-(or the explicit `retryAt`); unknown outcomes retry after 30 seconds. A running,
+(or the explicit `retryAt`); unknown outcomes retry after 30 seconds. The loop inherits the
+existing route, model, LongSession, and legacy-channel reconciliation configuration through
+its own drop-ins. A running,
 pending, or ambiguous paid operation is re-entered only through `direct-auto.mjs`'s
 existing reconciliation path, with a 5-minute interval. No second child is launched
 while the previous child is alive. The shared flock path also prevents overlap with the

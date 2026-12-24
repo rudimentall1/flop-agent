@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, isSafePreSubmitNoOpenReport, carryForwardAutopilotSafetyState } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, isAbandonableZeroTurnOrphanReport, isSafePreSubmitNoOpenReport, carryForwardAutopilotSafetyState } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -211,6 +211,24 @@ async function autoReconcile(previous, now) {
   const previousMiners = new Set([previous.submittedMiner, previous.miner].filter(Boolean).map(value => String(value)));
   const matchingOrphaned = orphaned.filter(item => previousMiners.has(String(item.miner)));
   if (previous.status === 'manual_reconcile_required') {
+    const reportMatch = String(previous.detail ?? '').match(/\"evidence_file\"\s*:\s*\"([^\"]+)\"/);
+    const reportPath = reportMatch?.[1];
+    if (reportPath && reportPath.startsWith('/opt/flop-agent/reports/direct-testnet-') && fs.existsSync(reportPath)) {
+      try {
+        const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+        if (isAbandonableZeroTurnOrphanReport(report, previous)) {
+          const channel = String(report.channel_id).toLowerCase();
+          const ignoredOpenChannels = [...new Set([...(previous.ignoredOrphanChannels ?? []), channel])];
+          IGNORED_OPEN_CHANNELS = [...new Set([...IGNORED_OPEN_CHANNELS, channel])];
+          process.env.FLOP_IGNORE_OPEN_CHANNELS = IGNORED_OPEN_CHANNELS.join(',');
+          const avoidMiners = { ...(previous.avoidMiners ?? {}), [report.miner]: now + 2 * 60_000 };
+          const state = { ...previous, status: 'blocked', failureClass: 'zero_turn_orphan_abandoned', reason: `zero-turn orphan ${channel} retained for recovery; continue discovery with another miner`, lastAttemptAt: 0, avoidMiners, ignoredOrphanChannels, abandonedOrphanEvidence: reportPath };
+          writeState(state);
+          console.log(JSON.stringify({ status: 'auto_reconciled_zero_turn_orphan', channel, miner: report.miner, retry: 'fresh miner discovery', escrow: 'retained in spend journal; not treated as refunded' }));
+          return state;
+        }
+      } catch (error) { console.warn(`[orphan-report] not safe to auto-abandon: ${error.message}`); }
+    }
     const preSubmit = knownPreSubmitNoOpenReport(previous);
     if (preSubmit) {
       const avoidMiners = { ...(previous.avoidMiners ?? {}), [preSubmit.report.miner]: now + 60_000 };

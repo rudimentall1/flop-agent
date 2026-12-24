@@ -28,7 +28,7 @@ import {
   parseAvoidMiners,
   isMinerTurnTimeout,
   isMinerOfferUnavailable,
-  isCapacityRaceText, minerAvoidanceMs, effectiveLongSessionTurnBudget, isSafePreSubmitNoOpenReport, carryForwardAutopilotSafetyState, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, mergeOfferFeedsWithEndpointAds,
+  isCapacityRaceText, minerAvoidanceMs, effectiveLongSessionTurnBudget, isSafePreSubmitNoOpenReport, carryForwardAutopilotSafetyState, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, isAbandonableZeroTurnOrphanReport, mergeOfferFeedsWithEndpointAds,
   offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,
@@ -1156,6 +1156,16 @@ test('a report proving no channel and no escrow can clear a false ambiguous-paid
   assert.equal(isSafePreSubmitNoOpenReport({ ...report, execution_error: 'unknown failure' }), false);
 });
 
+
+test('zero-turn orphan report releases autopilot to discover another miner without refunding escrow', () => {
+  const state = { status: 'manual_reconcile_required', miner: 'MINER_A', submittedMiner: 'MINER_A', startedAt: Date.parse('2026-12-24T13:50:00Z') };
+  const report = { completed_at: '2026-12-24T13:51:19.210Z', miner: 'MINER_A', channel_id: '0x' + 'ab'.repeat(32), channel_state: 'Orphaned', turns: [], settlement_tx: null, settlement: { cooperative: false, txHash: null }, agent_voucher_delta_flop: '0', escrow_flop: '8.7' };
+  assert.equal(isAbandonableZeroTurnOrphanReport(report, state), true);
+  assert.equal(isAbandonableZeroTurnOrphanReport({ ...report, turns: [{ output: 'x' }] }, state), false);
+  assert.equal(isAbandonableZeroTurnOrphanReport({ ...report, agent_voucher_delta_flop: '0.1' }, state), false);
+  assert.equal(isAbandonableZeroTurnOrphanReport({ ...report, channel_state: 'Open' }, state), false);
+  assert.equal(isAbandonableZeroTurnOrphanReport({ ...report, miner: 'MINER_B' }, state), false);
+});
 
 test('running autopilot state preserves miner cooldowns and ignored orphan channels', () => {
   const previous = { avoidMiners: { MINER_A: 20_000, MINER_B: 30_000 }, ignoredOrphanChannels: ['0x' + '11'.repeat(32)] };

@@ -525,6 +525,22 @@ export function isSafePreSubmitNoOpenReport(report) {
   return /runtime has no unconsented open constants to price a bare open|miner-signed offer nonce was already used on-chain|no fresh signed offer|no available signed offer|SDK selected a different signed offer/i.test(String(report.execution_error ?? ''));
 }
 
+export function isAbandonableZeroTurnOrphanReport(report, state) {
+  if (!report || !state || state.status !== 'manual_reconcile_required') return false;
+  const channel = String(report.channel_id ?? '').toLowerCase();
+  const miner = String(report.miner ?? '');
+  const startedAt = Number(state.startedAt ?? state.lastAttemptAt ?? 0);
+  const completedAt = Date.parse(report.completed_at ?? '');
+  const turns = Array.isArray(report.turns) ? report.turns.length : Number(report.turns ?? -1);
+  const voucherDelta = String(report.agent_voucher_delta_flop ?? report.voucher_delta_flop ?? '');
+  const settlementTx = report.settlement_tx ?? report.settlement?.txHash;
+  return /^0x[0-9a-f]{64}$/.test(channel) && miner && miner === String(state.submittedMiner ?? state.miner ?? '') &&
+    String(report.channel_state ?? '').toLowerCase() === 'orphaned' && turns === 0 &&
+    voucherDelta === '0' && !settlementTx && report.settlement?.cooperative !== true &&
+    Number(report.escrow_flop ?? 0) > 0 && Number.isFinite(completedAt) && startedAt > 0 &&
+    Math.abs(completedAt - startedAt) <= 10 * 60_000;
+}
+
 export function isKnownOrphanedOpenEvidence(state, journal, owner = "5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB") {
   if (!state || state.status !== 'manual_reconcile_required' || !journal || journal.owner !== owner ||
       journal.genesis !== '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800') return false;

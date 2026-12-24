@@ -1197,3 +1197,19 @@ test('endpoint directory readiness and cached capacity are hints, not final elig
   assert.equal(candidate.capacity_free_slots, 0);
   assert.equal(candidate.capacity_fits, true);
 });
+
+
+test('mailbox pagination continues beyond the first 1000 offers', async () => {
+  const { fetchAllOfferRows } = await import('../direct-testnet.mjs');
+  const offsets = [];
+  const rows = await fetchAllOfferRows('https://indexer.example', '0xmodel', 100n, {
+    fetchImpl: async url => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      offsets.push(offset);
+      const data = Array.from({ length: Math.min(100, 1100 - offset) }, (_, index) => ({ id: offset + index }));
+      return new Response(JSON.stringify({ data, pagination: { hasMore: offset + data.length < 1100, limit: 100, total: 1100 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  assert.equal(rows.length, 1100);
+  assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
+});

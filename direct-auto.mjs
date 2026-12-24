@@ -330,6 +330,14 @@ async function main() {
   process.env.FLOP_AVOID_MINERS = [...new Set([...configuredAvoid, ...Object.keys(avoidNow)])].join(',');
   const probeDecision = directAutoProbeDecision(previous, now);
   if (!probeDecision.run) {
+    writeState({
+      ...(previous ?? {}),
+      status: probeDecision.reason === 'manual_reconciliation_required' ? 'manual_reconcile_required' : 'waiting',
+      failureClass: probeDecision.failureClass ?? previous?.failureClass ?? null,
+      retryAt: probeDecision.retryAt ? new Date(probeDecision.retryAt).toISOString() : null,
+      lastAttemptAt: previous?.lastAttemptAt ?? now,
+      reason: probeDecision.reason,
+    });
     console.log(JSON.stringify({
       status: probeDecision.reason === 'manual_reconciliation_required' ? 'manual_reconciliation_required' : 'waiting',
       reason: probeDecision.reason,

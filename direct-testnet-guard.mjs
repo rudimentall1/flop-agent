@@ -756,8 +756,13 @@ export function classifyFaucetClaimResult(result) {
 
 export function directAutoProbeDecision(state, now = Date.now()) {
   if (!state) return { run: true, reason: 'eligible' };
-  if (['running', 'pending', 'manual_reconcile_required'].includes(state.status)) {
-    return { run: false, reason: 'manual_reconciliation_required', failureClass: state.failureClass ?? null };
+  if (['running', 'pending'].includes(state.status)) {
+    return { run: false, reason: 'operation_in_progress', failureClass: state.failureClass ?? null };
+  }
+  // The runner reconciles ambiguous spend journals before starting a new paid session.
+  // Let manual_reconcile_required reach that reconciliation path instead of deadlocking here.
+  if (state.status === 'manual_reconcile_required') {
+    return { run: true, reason: 'journal_reconciliation_retry', failureClass: state.failureClass ?? null };
   }
   if (state.status !== 'blocked') return { run: true, reason: 'eligible' };
   // A missed fee window submitted nothing; the next run should start watching again immediately.
@@ -800,9 +805,10 @@ export function directAutoProbeDecision(state, now = Date.now()) {
 }
 
 export function evaluateDirectAutoRun({ freeBalance, escrow, openFee, maxOpenFee, reserve, dailySpent, dailyCap, state, now = Date.now(), blockedRetryMs = 120_000 }) {
-  if (state && ['running', 'pending', 'manual_reconcile_required'].includes(state.status)) {
-    return { run: false, reason: 'manual_reconciliation_required' };
+  if (state && ['running', 'pending'].includes(state.status)) {
+    return { run: false, reason: 'operation_in_progress' };
   }
+  // manual_reconcile_required is handled by the runner's finalized-chain journal reconciliation.
   if (state?.status === 'blocked' && !['fee_window_missed', 'no_verified_route', 'capacity_race', 'dispatch_rejected', 'budget_exhausted', 'rpc_rejected', 'miner_queue_busy', 'no_affordable_route', 'fee_multiplier_high'].includes(state.failureClass) && now - Number(state.lastAttemptAt ?? 0) < blockedRetryMs) {
     return { run: false, reason: 'blocked_backoff' };
   }

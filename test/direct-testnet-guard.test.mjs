@@ -1157,3 +1157,16 @@ test('running autopilot state preserves miner cooldowns and ignored orphan chann
   assert.deepEqual(state.avoidMiners, { MINER_A: 20_000, MINER_B: 30_000, MINER_C: 40_000 });
   assert.deepEqual(state.ignoredOrphanChannels, ['0x' + '11'.repeat(32), '0x' + '22'.repeat(32)]);
 });
+
+test('manual reconciliation state reaches the runner journal reconciliation path', async () => {
+  const { directAutoProbeDecision, evaluateDirectAutoRun } = await import('../direct-testnet-guard.mjs');
+  const now = 100_000_000;
+  const manual = { status: 'manual_reconcile_required', failureClass: 'ambiguous_paid_operation', lastAttemptAt: now - 60_000 };
+  assert.equal(directAutoProbeDecision(manual, now).run, true);
+  assert.equal(directAutoProbeDecision(manual, now).reason, 'journal_reconciliation_retry');
+  assert.equal(evaluateDirectAutoRun({ freeBalance: 20n, escrow: 1n, openFee: 1n, maxOpenFee: 2n, reserve: 0n, dailySpent: 0n, dailyCap: 5n, state: manual, now }).run, true);
+  for (const status of ['running', 'pending']) {
+    assert.equal(directAutoProbeDecision({ status }, now).run, false);
+    assert.equal(evaluateDirectAutoRun({ freeBalance: 20n, escrow: 1n, openFee: 1n, maxOpenFee: 2n, reserve: 0n, dailySpent: 0n, dailyCap: 5n, state: { status }, now }).run, false);
+  }
+});

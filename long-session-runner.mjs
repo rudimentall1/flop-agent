@@ -744,6 +744,44 @@ export async function runLongSessionTask({
   fs.mkdirSync(journalDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(journalDir, 0o700);
   const journal = new computeChannel.FileSpendJournal(journalDir, GENESIS, state.pair.address);
+  // Resolve only uncertain spend transactions from finalized chain evidence.
+  // Do not reconcile channel records here: active channels must remain untouched.
+  const journalModule = await import(new URL('./compute-channel/spend-journal.js', sdk.sdkUrl).href);
+  const chainModule = await import(new URL('./compute-channel/long-session-chain.js', sdk.sdkUrl).href);
+  if (typeof journalModule.unresolvedSpends !== 'function' ||
+      typeof journalModule.FileSpendJournal !== 'function' ||
+      typeof chainModule.createJournalChainReader !== 'function') {
+    throw new Error('SDK journal reconciliation exports unavailable; refusing to spend');
+  }
+  const reader = chainModule.createJournalChainReader(api);
+  const recoveryDays = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(now);
+    d.setUTCDate(d.getUTCDate() - i);
+    return d.toISOString().slice(0, 10);
+  }).reverse();
+  for (const day of recoveryDays) {
+    const dir = path.join(journalRoot, day);
+    if (!fs.existsSync(dir)) continue;
+    const dayJournal = new journalModule.FileSpendJournal(dir, GENESIS, state.pair.address);
+    await dayJournal.acquire();
+    try {
+      const unresolved = journalModule.unresolvedSpends(dayJournal.state());
+      const resolved = [];
+      for (const entry of unresolved) {
+        const outcome = await reader.txOutcome(entry);
+        if (outcome === 'unknown') continue;
+        await dayJournal.resolve(entry.txHash, outcome, 'finalized chain evidence');
+        resolved.push({ txHash: entry.txHash, outcome });
+      }
+      console.log(JSON.stringify({
+        journal_reconciled: day,
+        checked: unresolved.length,
+        resolved
+      }));
+    } finally {
+      await dayJournal.release().catch(() => {});
+    }
+  }
   const cap = dailyCapRaw ?? parseFlopAmount(process.env.FLOP_DAILY_CAP ?? '340282366920938463463.374607431768211455');
   const dailySpent = dailyMinerSpend(reportDir);
   const initialJournalSnapshot = await captureLockedJournalSnapshot(journal);

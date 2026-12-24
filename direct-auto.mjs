@@ -240,7 +240,7 @@ async function autoReconcile(previous, now) {
     return state;
   }
   const channels = await fetchAgentChannels();
-  const verdict = canAutoReconcile(previous, channels, now, 45 * 60 * 1000, IGNORED_OPEN_CHANNELS);
+  const verdict = canAutoReconcile(previous, channels, now, 12 * 60 * 1000, IGNORED_OPEN_CHANNELS);
   if (!verdict.ok) return previous;
   const state = {
     ...previous,

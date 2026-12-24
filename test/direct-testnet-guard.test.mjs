@@ -319,13 +319,15 @@ test('joins official mailbox offers only to ready matching FLOPMesh endpoint ads
   assert.equal(joined[0].onChainFacts.reliability.settledCount, 20);
 });
 
-test('filters candidates whose endpoint-recommended escrow exceeds the wallet cap', () => {
+test('endpoint recommendation is advisory; only signed and catalog minimum escrow is mandatory', async () => {
   const row = {
     offer: { miner: 'expensive', minEscrow: '3000000000000000000', maxDuration: '1200', expiry: '600100', maxTurns: 1024 },
     endpoint: 'https://expensive.example', model_slug: 'qwen/qwen3-4b', routable: true, capacity_fits: true,
     recommendedEscrowFlop: '15.47',
   };
-  assert.deepEqual(selectRoutableOffers([row], 'qwen/qwen3-4b', 5_000_000_000_000_000_000n, 1200, 600000n), []);
+  const { effectiveOfferEscrow } = await import('../direct-testnet-guard.mjs');
+  assert.equal(effectiveOfferEscrow(row), 3_000_000_000_000_000_000n);
+  assert.equal(selectRoutableOffers([row], 'qwen/qwen3-4b', 5_000_000_000_000_000_000n, 1200, 600000n).length, 1);
 });
 
 
@@ -1172,4 +1174,25 @@ test('manual reconciliation state reaches the runner journal reconciliation path
     assert.equal(directAutoProbeDecision({ status }, now).run, false);
     assert.equal(evaluateDirectAutoRun({ freeBalance: 20n, escrow: 1n, openFee: 1n, maxOpenFee: 2n, reserve: 0n, dailySpent: 0n, dailyCap: 5n, state: { status }, now }).run, false);
   }
+});
+
+
+test('an open dispute alone does not disqualify a miner; upheld fraud still does', () => {
+  const row = miner => ({ offer: { miner, minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, endpoint: 'https://miner.example', model_slug: 'qwen/qwen3-4b', routable: true, capacity_fits: true, capacity_free_slots: 1 });
+  const rows = [row('open-dispute'), row('upheld-fraud')];
+  const reliability = new Map([
+    ['open-dispute', { settledCount: 10, disputeCount: 1, fraudCount: 0 }],
+    ['upheld-fraud', { settledCount: 10, disputeCount: 0, fraudCount: 1 }],
+  ]);
+  assert.deepEqual(selectRoutableOffers(rows, 'qwen/qwen3-4b', 1000n, 1200, 580000n, reliability).map(item => item.offer.miner), ['open-dispute']);
+});
+
+test('endpoint directory readiness and cached capacity are hints, not final eligibility gates', () => {
+  const modelHash = '0xmodel';
+  const offer = { offer: { miner: 'stale-ad', modelHash, minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, minerSignature: 'signed' };
+  const ad = { miner: 'stale-ad', modelHash, endpoint: 'https://stale-ad.example', ready: false, gasPaused: true, capacity_fits: false, capacity_free_slots: 0 };
+  const [candidate] = mergeMailboxOffersWithEndpointAds([offer], [ad], 'qwen/qwen3-4b', modelHash);
+  assert.equal(candidate.endpoint, ad.endpoint);
+  assert.equal(candidate.capacity_free_slots, 0);
+  assert.equal(candidate.capacity_fits, true);
 });

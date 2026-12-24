@@ -2,6 +2,34 @@
 
 Systemd unit files and drop-in overrides for the FLOP Testnet agent.
 
+## Continuous autopilot
+
+The one-shot `flop-agent-autopilot.service` remains available for manual runs and the
+legacy timer. For continuous paid work, install the loop unit and its matching drop-ins:
+
+```sh
+cp deploy/systemd/units/flop-agent-autopilot-loop.service /etc/systemd/system/
+mkdir -p /etc/systemd/system/flop-agent-autopilot-loop.service.d
+cp deploy/systemd/dropin/flop-agent-autopilot-loop.service.d/*.conf /etc/systemd/system/flop-agent-autopilot-loop.service.d/
+systemctl daemon-reload
+systemctl disable --now flop-agent-autopilot.timer
+systemctl enable --now flop-agent-autopilot-loop.service
+```
+
+The loop runs one `direct-auto.mjs` cycle at a time. After confirmed settlement it starts
+the next cycle after 2 seconds. It honours explicit `retryAt` values, retries clean
+pre-submit blocks, and routes running, pending, or ambiguous paid operations through the
+existing reconciliation path. The loop drop-ins carry over the existing model, route,
+LongSession, and legacy-channel reconciliation configuration. The shared flock path
+prevents overlap with the legacy one-shot service.
+
+To return to scheduled operation:
+
+```sh
+systemctl disable --now flop-agent-autopilot-loop.service
+systemctl enable --now flop-agent-autopilot.timer
+```
+
 ## Layout
 
 ```

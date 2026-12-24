@@ -8,6 +8,7 @@
     "check": "node check.mjs",
     "test": "node --test test/*.test.mjs",
     "direct:auto": "node direct-auto.mjs",
+    "direct:auto:loop": "node autopilot-loop.mjs",
     "faucet:claim": "node faucet-agent-claim.mjs --auto",
     "faucet:preflight": "node faucet-agent-claim.mjs --preflight",
     "monitor": "node monitor.mjs",

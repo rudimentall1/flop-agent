@@ -680,13 +680,16 @@ test('backs off RPC-unavailable autopilot briefly and rechecks after recovery wi
   assert.equal(directAutoProbeDecision({ ...failed, consecutiveRpcFailures: 4, lastAttemptAt: now - 5 * 60 * 1000 }, now).run, true);
 });
 
-test('never starts a new autopilot preflight while a previous paid operation needs reconciliation', async () => {
+test('blocks concurrent running operations but lets manual reconciliation reach the journal runner', async () => {
   const { directAutoProbeDecision } = await import('../direct-testnet-guard.mjs');
-  for (const status of ['running', 'pending', 'manual_reconcile_required']) {
+  for (const status of ['running', 'pending']) {
     const result = directAutoProbeDecision({ status, lastAttemptAt: 1 }, 10_000_000);
     assert.equal(result.run, false);
-    assert.equal(result.reason, 'manual_reconciliation_required');
+    assert.equal(result.reason, 'operation_in_progress');
   }
+  const manual = directAutoProbeDecision({ status: 'manual_reconcile_required', lastAttemptAt: 1 }, 10_000_000);
+  assert.equal(manual.run, true);
+  assert.equal(manual.reason, 'journal_reconciliation_retry');
 });
 
 test('uses a bounded 2-minute backoff for ordinary blocked autopilot states', async () => {

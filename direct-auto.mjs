@@ -332,7 +332,7 @@ async function main() {
   if (!probeDecision.run) {
     writeState({
       ...(previous ?? {}),
-      status: probeDecision.reason === 'manual_reconciliation_required' ? 'manual_reconcile_required' : 'waiting',
+      status: ['running', 'pending'].includes(previous?.status) ? previous.status : (probeDecision.reason === 'manual_reconciliation_required' ? 'manual_reconcile_required' : 'waiting'),
       failureClass: probeDecision.failureClass ?? previous?.failureClass ?? null,
       retryAt: probeDecision.retryAt ? new Date(probeDecision.retryAt).toISOString() : null,
       lastAttemptAt: previous?.lastAttemptAt ?? now,

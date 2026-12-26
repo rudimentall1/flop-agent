@@ -33,7 +33,7 @@ const LONG_SESSION_PHASES = [
   'Design the end-to-end architecture and explain the responsibilities and boundaries of each component.',
   'Specify the data model, message formats, state transitions and interfaces needed to implement the design.',
   'Detail the request-routing algorithm, candidate filtering, ranking and deterministic route selection.',
-  'Specify signed-offer validation, miner identity, model identity, enclave proof and replay/nonce protections.',
+  'Specify signed-offer validation, miner identity, model identity and enclave proof.',
   'Analyze calibration, capacity reservations, concurrency and how to reject stale or exhausted capacity before spending.',
   'Design the multi-turn execution lifecycle: growing conversation history, idempotency, turn limits and context management.',
   'Build the escrow and fee policy. Distinguish minimum required escrow, per-channel ceiling, top-ups, daily spend and protected reserve.',

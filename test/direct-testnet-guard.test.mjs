@@ -34,6 +34,7 @@ import {
   isValidLongSessionOfferTurnLimit,
   normalizeMailboxSignedOffer,
   selectPreflightSignedOffer,
+  isOfferExpiredAtBlock,
 } from '../direct-testnet-guard.mjs';
 
 test('finds the latest faucet grant to the wallet in explorer transactions', () => {
@@ -1135,15 +1136,22 @@ test('a finalized orphaned channel with an unsuccessful turn can be ignored whil
 });
 
 
-test('long-session turn budget uses the signed SLA up to the 1024-turn protocol ceiling', () => {
-  const base = { targetTurns: 1024, offerMaxTurns: 1024, offerMaxDuration: 3600n, blockMs: 6000n, turnTimeoutSeconds: 90, minTurns: 3 };
-  assert.deepEqual(effectiveLongSessionTurnBudget(base), { maxTurns: 238, durationSeconds: 21600, requiredDurationSeconds: 21420, settlementBufferSeconds: 120 });
-  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, blockMs: 1000n }), { maxTurns: 38, durationSeconds: 3600, requiredDurationSeconds: 3420, settlementBufferSeconds: 120 });
-  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 5, offerMaxDuration: 180n }), { maxTurns: 5, durationSeconds: 1080, requiredDurationSeconds: 450, settlementBufferSeconds: 120 });
-  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 65n }), { maxTurns: 3, durationSeconds: 390, requiredDurationSeconds: 270, settlementBufferSeconds: 120 });
+test('offer remains eligible until its signed expiry block is reached', () => {
+  assert.equal(isOfferExpiredAtBlock(101n, 100n), false, 'one remaining signed block is still valid');
+  assert.equal(isOfferExpiredAtBlock(100n, 100n), true, 'offer expires at its signed expiry block');
+  assert.equal(isOfferExpiredAtBlock(99n, 100n), true, 'past-expiry offer is invalid');
+  assert.equal(isOfferExpiredAtBlock('bad', 100n), true, 'malformed expiry fails closed');
+});
+
+test('long-session turn budget follows signed turn and duration maxima without fixed timing deductions', () => {
+  const base = { targetTurns: 1024, offerMaxTurns: 1024, offerMaxDuration: 3600n, blockMs: 6000n, minTurns: 3 };
+  assert.deepEqual(effectiveLongSessionTurnBudget(base), { maxTurns: 1024, durationSeconds: 21600, durationMs: '21600000' });
+  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, blockMs: 1000n }), { maxTurns: 1024, durationSeconds: 3600, durationMs: '3600000' });
+  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 5, offerMaxDuration: 180n }), { maxTurns: 5, durationSeconds: 1080, durationMs: '1080000' });
+  assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 65n }), { maxTurns: 3, durationSeconds: 390, durationMs: '390000' });
   assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 2 }), null);
-  assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxDuration: 20n }), null);
-  assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 30n }), null, 'must leave the 120-second cooperative settlement buffer inside the signed SLA');
+  assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxDuration: 20n }).maxTurns, 1024);
+  assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 30n }).maxTurns, 3);
 });
 
 

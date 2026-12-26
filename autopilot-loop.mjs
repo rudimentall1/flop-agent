@@ -76,7 +76,7 @@ while (!stopping) {
 
   const unresolvedPaidState = ['running', 'pending', 'manual_reconcile_required'].includes(String(state?.status ?? '').toLowerCase());
   const delayMs = result.error || result.code !== 0
-    ? (unresolvedPaidState ? 5 * 60_000 : 30_000)
+    ? (unresolvedPaidState ? nextAutopilotDelayMs(state, Date.now()) : 30_000)
     : nextAutopilotDelayMs(state, Date.now());
   console.log(JSON.stringify({
     event: 'cycle_finished',

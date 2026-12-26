@@ -38,6 +38,7 @@ import {
   isValidLongSessionOfferTurnLimit,
   selectPreflightSignedOffer,
   effectiveLongSessionTurnBudget,
+  isOfferExpiredAtBlock,
 } from './direct-testnet-guard.mjs';
 
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
@@ -77,15 +78,9 @@ const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS 
 if (!Number.isInteger(FEE_WINDOW_WAIT_SECONDS) || FEE_WINDOW_WAIT_SECONDS < 0 || FEE_WINDOW_WAIT_SECONDS > 1800) {
   throw new Error('FLOP_FEE_WINDOW_WAIT_SECONDS must be an integer between 0 and 1800');
 }
-// Route search limits: every candidate is fully verified (identity, calibration, signed offer,
-// endpoint proof), so the search stays bounded to fit the caller's timeout.
-const ROUTE_MAX_CANDIDATES = Number(process.env.FLOP_ROUTE_MAX_CANDIDATES ?? '40');
-const ROUTE_BUDGET_MS = Number(process.env.FLOP_ROUTE_BUDGET_SECONDS ?? '120') * 1000;
-if (!Number.isInteger(ROUTE_MAX_CANDIDATES) || ROUTE_MAX_CANDIDATES < 1 || !Number.isFinite(ROUTE_BUDGET_MS) || ROUTE_BUDGET_MS < 10_000) {
-  throw new Error('FLOP_ROUTE_MAX_CANDIDATES must be a positive integer and FLOP_ROUTE_BUDGET_SECONDS at least 10');
-}
-// Stop watching this many blocks before the signed offer expires.
-const OFFER_EXPIRY_SAFETY_BLOCKS = 90n;
+// Every discovered route is checked. Individual RPC/HTTP operations retain their own
+// transport timeouts and failover; no arbitrary total candidate count or wall-clock cutoff.
+
 
 function jsonSafe(value) {
   return JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? item.toString() : item, 2);
@@ -354,7 +349,7 @@ export async function waitForFeeWindow(state, maxOpenFee) {
       busy = true;
       try {
         const head = BigInt(header.number.toString());
-        if (head + OFFER_EXPIRY_SAFETY_BLOCKS >= expiry) return finish(reject, missed('offer expiry near'));
+        if (isOfferExpiredAtBlock(expiry, head)) return finish(reject, missed('signed offer expired'));
         if (Date.now() >= deadline) return finish(reject, missed('wait limit'));
         const at = await state.api.at(header.hash);
         const multiplier = BigInt((await at.query.transactionPayment.nextFeeMultiplier()).toString());
@@ -643,10 +638,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     }
 
     const avoidMiners = parseAvoidMiners(process.env.FLOP_AVOID_MINERS);
-    // The fee-window waiter stops OFFER_EXPIRY_SAFETY_BLOCKS before the offer expires; an offer with less
-    // life than that fails at once ("offer expiry near", 0 blocks watched; seen 2026-12-16). Skip such
-    // offers when choosing candidates instead of burning the whole run on them.
-    const minCandidateExpiry = finalizedBlock + OFFER_EXPIRY_SAFETY_BLOCKS;
     const preferredMiner = process.env.FLOP_PREFERRED_MINER?.trim() || null;
     const preferredEndpoint = process.env.FLOP_PREFERRED_ENDPOINT?.trim() || null;
     // Keep the autopilot's preflight choice first, but retain the full ranked candidate list.
@@ -678,7 +669,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       .filter(candidate => !isEndpointQuarantined(quarantineState, candidate.endpoint))
       .filter(candidate => !isMinerModelQuarantined(quarantineState, candidate.offer.miner, model))
       // Directory slot counts are cached hints. Live finalized capacity is checked per candidate below.
-      .filter(candidate => BigInt(candidate.offer.expiry) > minCandidateExpiry);
+      .filter(candidate => !isOfferExpiredAtBlock(candidate.offer.expiry, finalizedBlock));
     preflightProgress('route_candidates_selected', { count: routeCandidates.length });
     const rankedRouteCandidates = routeCandidates.map(candidate => {
       const stats = reliabilityByMiner.get(candidate.offer.miner);
@@ -713,7 +704,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     let identityCache = registryIdentityFallback;
     const failures = [];
     const seenRoutes = new Set();
-    const searchStartedAt = Date.now();
     for (const candidate of candidates) {
       const miner = candidate.offer.miner;
       const endpoint = candidate.endpoint;
@@ -723,10 +713,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       }
       const routeKey = `${miner.toLowerCase()}@${endpoint.toLowerCase()}`;
       if (seenRoutes.has(routeKey)) continue;
-      if (seenRoutes.size >= ROUTE_MAX_CANDIDATES || Date.now() - searchStartedAt > ROUTE_BUDGET_MS) {
-        failures.push(`route search limit reached after ${seenRoutes.size} miner/endpoint routes of ${candidates.length} candidates`);
-        break;
-      }
       seenRoutes.add(routeKey);
       try {
         if (typeof readMinerCapacity !== 'function') {

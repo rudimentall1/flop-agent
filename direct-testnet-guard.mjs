@@ -215,10 +215,9 @@ export function minerReliabilityScore(stats) {
 }
 
 export function effectiveOfferEscrow(row) {
-  const offerMin = BigInt(row.offer.minEscrow);
-  const directoryMin = row.minEscrowFlop == null ? 0n : parseFlopAmount(String(row.minEscrowFlop));
-  // Directory recommendations are advisory. Only the signed offer and explicit directory minimum are mandatory.
-  return offerMin > directoryMin ? offerMin : directoryMin;
+  // The miner-signed offer is authoritative. Directory minimum/recommended escrow
+  // fields are stale advisory metadata and must not veto an otherwise valid route.
+  return BigInt(row.offer.minEscrow);
 }
 
 export function secondsToBlocksCeil(seconds, blockMs) {

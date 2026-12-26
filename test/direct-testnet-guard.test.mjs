@@ -966,22 +966,24 @@ test('normalizes mailbox signed-offer rows into the SDK byte and bigint shape', 
 });
 
 
-test('requires an SDK-indexed or freshly requested signed offer; mailbox hints alone cannot open a channel', () => {
+test('uses eligible SDK-indexed signed offers when POST refresh is empty or unavailable', () => {
   const hex = byte => `0x${byte.repeat(32)}`;
   const row = { offer: { miner: '5Miner', modelHash: hex('11'), precision: 2, enclaveKey: hex('22'),
     minEscrow: '100', maxTurns: 3, maxDuration: '600', reattestEvery: 1, expiry: '12345', nonce: '67890' },
     minerSignature: `0x${'33'.repeat(64)}` };
-  assert.equal(selectPreflightSignedOffer([], row, true).selected, null);
-  assert.equal(selectPreflightSignedOffer([], row, false).selected, null);
+  const sdkOffer = { offer: { ...row.offer, nonce: 67892n }, minerSignature: new Uint8Array(64) };
+  const fromIndexer = selectPreflightSignedOffer([sdkOffer], row, true);
+  assert.equal(fromIndexer.source, 'sdk-indexer');
+  assert.equal(fromIndexer.selected, sdkOffer);
+  assert.equal(selectPreflightSignedOffer([sdkOffer], row, true, 3, []).selected, sdkOffer);
   const requested = { offer: { ...row.offer, nonce: 67891n }, minerSignature: new Uint8Array(64) };
-  const fromRequest = selectPreflightSignedOffer([], row, true, 3, [requested]);
+  const fromRequest = selectPreflightSignedOffer([sdkOffer], row, true, 3, [requested]);
   assert.equal(fromRequest.source, 'sdk-request');
   assert.equal(fromRequest.selected, requested);
-  const oneTurnRow = { ...row, offer: { ...row.offer, maxTurns: 1 } };
-  const oneTurnRequest = { offer: oneTurnRow.offer, minerSignature: new Uint8Array(64) };
-  assert.equal(selectPreflightSignedOffer([], oneTurnRow, true, 1, [oneTurnRequest]).selected, oneTurnRequest);
-  const sdkOffer = { offer: { nonce: 67890n, maxTurns: 3 }, minerSignature: new Uint8Array(64) };
-  assert.equal(selectPreflightSignedOffer([sdkOffer], row, true).selected, null);
+  const oneTurn = { offer: { ...row.offer, maxTurns: 1 }, minerSignature: new Uint8Array(64) };
+  assert.equal(selectPreflightSignedOffer([oneTurn], row, true, 1).selected, oneTurn);
+  assert.equal(selectPreflightSignedOffer([], row, true).selected, null);
+  assert.equal(selectPreflightSignedOffer([], row, false).selected, null);
 });
 
 

@@ -681,14 +681,14 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       const reliabilityScore = stats ? minerReliabilityScore(stats) : null;
       const poolScore = scorePoolCandidate({
         httpStatus: 200, freeSlots: candidate.capacity_free_slots,
-        minEscrow: Number(effectiveOfferEscrow(candidate)) / 1e18,
+        minEscrow: Number(candidate.offer.minEscrow) / 1e18,
         freeBalance: Number(free) / 1e18, reserve: 0,
         reliability: reliabilityScore, reliabilityUnavailable: reliabilityScore === null,
       });
       return { candidate, poolScore };
     }).filter(item => item.poolScore.eligible)
       .sort((a, b) => b.poolScore.score - a.poolScore.score ||
-        (effectiveOfferEscrow(a.candidate) < effectiveOfferEscrow(b.candidate) ? -1 : effectiveOfferEscrow(a.candidate) > effectiveOfferEscrow(b.candidate) ? 1 : 0))
+        (BigInt(a.candidate.offer.minEscrow) < BigInt(b.candidate.offer.minEscrow) ? -1 : BigInt(a.candidate.offer.minEscrow) > BigInt(b.candidate.offer.minEscrow) ? 1 : 0))
       .map(item => item.candidate);
     const prioritizedCandidates = prioritizePreferredRoute(
       rankedRouteCandidates,
@@ -856,7 +856,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         const effectiveMaxTurns = effectiveBudget.maxTurns;
         let escrowFloor;
-        try { escrowFloor = reconcileMinimumEscrow(candidate.minEscrowFlop, selected.offer.minEscrow); }
+        try { escrowFloor = reconcileMinimumEscrow(null, selected.offer.minEscrow); }
         catch (error) { failures.push(`${miner}: ${error.message}`); continue; }
         if (escrowCap < escrowFloor.requiredRaw) {
           failures.push(`${miner}: requested escrow ${formatFlopAmount(escrowCap)} is below reconciled catalog/signed minimum ${formatFlopAmount(escrowFloor.requiredRaw)} (catalog=${formatFlopAmount(escrowFloor.catalogRaw)}, signed=${formatFlopAmount(escrowFloor.signedRaw)})`);

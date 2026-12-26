@@ -937,10 +937,10 @@ test('used listing nonce can be a route hint only when LongSession will request 
 });
 
 
-test('LongSession requires at least three turns while the generic offer parser accepts any positive limit', () => {
+test('LongSession accepts any positive signed turn limit while the generic offer parser remains permissive', () => {
   assert.equal(isValidOfferTurnLimit(1), true);
-  assert.equal(isValidLongSessionOfferTurnLimit(1), false);
-  assert.equal(isValidLongSessionOfferTurnLimit(2), false);
+  assert.equal(isValidLongSessionOfferTurnLimit(1), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(2), true);
   assert.equal(isValidLongSessionOfferTurnLimit(3), true);
   assert.equal(isValidLongSessionOfferTurnLimit(1024), true);
   assert.equal(isValidLongSessionOfferTurnLimit(0), false);
@@ -979,7 +979,7 @@ test('requires an SDK-indexed or freshly requested signed offer; mailbox hints a
   assert.equal(fromRequest.selected, requested);
   const oneTurnRow = { ...row, offer: { ...row.offer, maxTurns: 1 } };
   const oneTurnRequest = { offer: oneTurnRow.offer, minerSignature: new Uint8Array(64) };
-  assert.equal(selectPreflightSignedOffer([], oneTurnRow, true, 3, [oneTurnRequest]).selected, null);
+  assert.equal(selectPreflightSignedOffer([], oneTurnRow, true, 1, [oneTurnRequest]).selected, oneTurnRequest);
   const sdkOffer = { offer: { nonce: 67890n, maxTurns: 3 }, minerSignature: new Uint8Array(64) };
   assert.equal(selectPreflightSignedOffer([sdkOffer], row, true).selected, null);
 });

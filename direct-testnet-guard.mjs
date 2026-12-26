@@ -705,9 +705,9 @@ export function isOfferExpiredAtBlock(expiry, currentBlock) {
   }
 }
 
-export function isValidLongSessionOfferTurnLimit(value, minTurns = 3) {
+export function isValidLongSessionOfferTurnLimit(value, minTurns = 1) {
   const turns = Number(value);
-  return Number.isSafeInteger(minTurns) && minTurns >= 3 && Number.isSafeInteger(turns) && turns >= minTurns;
+  return Number.isSafeInteger(minTurns) && minTurns >= 1 && Number.isSafeInteger(turns) && turns >= minTurns;
 }
 
 export function normalizeMailboxSignedOffer(row) {

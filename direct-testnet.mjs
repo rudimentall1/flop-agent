@@ -673,9 +673,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     });
     const routeCandidates = selectRoutableOffers(candidateRows, model, escrowCap, requiredOfferDurationBlocks, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE, { allowUnknownReliability: true, softReliability: true })
       .filter(candidate => !avoidMiners.has(candidate.offer.miner))
-      .filter(candidate => !isMinerQuarantined(quarantineState, candidate.offer.miner))
-      .filter(candidate => !isEndpointQuarantined(quarantineState, candidate.endpoint))
-      .filter(candidate => !isMinerModelQuarantined(quarantineState, candidate.offer.miner, model))
       // Directory slot counts are cached hints. Live finalized capacity is checked per candidate below.
       .filter(candidate => !isOfferExpiredAtBlock(candidate.offer.expiry, finalizedBlock));
     preflightProgress('route_candidates_selected', { count: routeCandidates.length });
@@ -715,10 +712,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     for (const candidate of candidates) {
       const miner = candidate.offer.miner;
       const endpoint = candidate.endpoint;
-      if (isEndpointQuarantined(readMinerQuarantine(), endpoint)) {
-        failures.push(`${miner}: endpoint ${endpoint} is in temporary HTTP 500 quarantine`);
-        continue;
-      }
       const routeKey = `${miner.toLowerCase()}@${endpoint.toLowerCase()}`;
       if (seenRoutes.has(routeKey)) continue;
       seenRoutes.add(routeKey);

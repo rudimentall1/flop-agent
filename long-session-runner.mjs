@@ -23,8 +23,7 @@ const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd
 const VOUCHER_ASSET = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 
-export const LONG_SESSION_MAX_LOCK_BLOCKS = 3600n;
-export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 270; // minimum three-turn workflow at the configured 90-second turn timeout
+export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 90; // one signed turn is sufficient
 export const LONG_SESSION_TARGET_TURNS = 1024;
 export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 90;
 
@@ -238,7 +237,7 @@ export async function turnWithOfferNonceRetry({ turn, journal, api, reconcile = 
   }
 }
 
-export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 3 } = {}) {
+export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 1 } = {}) {
   const identity = state?.identity;
   if (!offer || !identity || !state?.miner) return false;
   const minerMatches = typeof offer.miner === 'string'
@@ -261,20 +260,18 @@ export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 3 } = {}
     && !offer.forward;
 }
 
-export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = null, maxLockBlocks = LONG_SESSION_MAX_LOCK_BLOCKS, maxEscrow, minTurns = 3 }) {
+export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = null, maxEscrow, minTurns = 1 }) {
   const offer = signedOffer?.offer;
   if (!matchesVerifiedOfferIdentity(offer, state, { minTurns }) || nonceUsed === true) return false;
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) return false;
   const requiredWindowSeconds = minWindowSeconds ?? minTurns * LONG_SESSION_TURN_TIMEOUT_SECONDS;
   const minWindowBlocks = (BigInt(requiredWindowSeconds) * 1000n + blockMs - 1n) / blockMs;
-  const lockBlocks = BigInt(maxLockBlocks);
   return BigInt(String(offer.maxDuration ?? 0)) >= minWindowBlocks
-    && BigInt(String(offer.maxDuration ?? 0)) <= lockBlocks
     && BigInt(String(offer.expiry ?? 0)) > BigInt(finalizedBlock) + 5n
     && BigInt(String(offer.minEscrow ?? offer.min_escrow ?? 0)) <= BigInt(maxEscrow);
 }
 
-export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS, blockMs = 1000n }) {
+export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 1, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS, blockMs = 1000n }) {
   const [offer, minerSignature, measuredRoot, decodePolicyHash, agentKey, escrowRaw, agentSignature] = args ?? [];
   const pinned = state?.selectedOffer?.offer;
   const identity = state?.identity;
@@ -303,7 +300,7 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
   const sla = offer.sla ?? {};
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) throw new Error('chain block time is invalid');
   const requiredWindowBlocks = (BigInt(minTurns * turnTimeoutSeconds) * 1000n + blockMs - 1n) / blockMs;
-  if (Number(sla.max_turns ?? sla.maxTurns ?? 0) < minTurns || !Number.isSafeInteger(Number(sla.max_turns ?? sla.maxTurns)) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) < requiredWindowBlocks || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) > LONG_SESSION_MAX_LOCK_BLOCKS || Number(sla.reattest_every ?? sla.reattestEvery ?? 0) <= 0) {
+  if (Number(sla.max_turns ?? sla.maxTurns ?? 0) < minTurns || !Number.isSafeInteger(Number(sla.max_turns ?? sla.maxTurns)) || BigInt(String(sla.max_duration ?? sla.maxDuration ?? 0)) < requiredWindowBlocks || Number(sla.reattest_every ?? sla.reattestEvery ?? 0) <= 0) {
     throw new Error(`miner-signed offer SLA cannot support the verified ${minTurns}-turn workflow`);
   }
   if (offer.forward) throw new Error('forward offers are not accepted for this paid inference route');
@@ -318,7 +315,7 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
   return { escrow, nonce, enclaveKey: asHex(offerEnclaveKey), signedMinEscrow: escrowFloor.signedRaw };
 }
 
-export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 3, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS, blockMs = 1000n }) {
+export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow, minTurns = 1, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS, blockMs = 1000n }) {
   const [miner, modelHash, measuredRoot, decodePolicyHash, precision, enclaveKey, agentKey, sla, escrowRaw, nonce] = args ?? [];
   const offer = state?.selectedOffer?.offer;
   const identity = state?.identity;
@@ -352,7 +349,7 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
   const reattestEvery = Number(sla?.reattest_every ?? sla?.reattestEvery ?? 0);
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) throw new Error('chain block time is invalid');
   const requiredWindowBlocks = (BigInt(minTurns * turnTimeoutSeconds) * 1000n + blockMs - 1n) / blockMs;
-  if (maxTurns < minTurns || maxDuration < requiredWindowBlocks || maxDuration > LONG_SESSION_MAX_LOCK_BLOCKS || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/${requiredWindowBlocks}-block minimum offer window`);
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < minTurns || maxTurns > 1024 || maxDuration < requiredWindowBlocks || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/${requiredWindowBlocks}-block minimum offer window`);
   const escrow = BigInt(String(escrowRaw));
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
   if (!/^\d+$/.test(String(nonce))) throw new Error('bare open channel nonce is invalid');
@@ -361,7 +358,7 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
 
 export function buildLongSessionMessages(prompt, priorOutputs, step, maxTurns = LONG_SESSION_TARGET_TURNS) {
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('task prompt is required');
-  if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > 1024 ||
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 1 || maxTurns > 1024 ||
       !Array.isArray(priorOutputs) || !Number.isInteger(step) || step < 1 || step > maxTurns || priorOutputs.length !== step - 1) {
     throw new Error('long-session step history or turn plan is invalid');
   }
@@ -457,8 +454,8 @@ export function longSessionRequestId(taskHash, runId, step) {
 }
 
 export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 512, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS } = {}) {
-  if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > 1024) {
-    throw new Error('LongSession maxTurns must be between 3 and 1024');
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 1 || maxTurns > 1024) {
+    throw new Error('LongSession maxTurns must be between 1 and 1024');
   }
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 64 || maxTokens > 1024) {
     throw new Error('LongSession maxTokens must be between 64 and 1024');
@@ -742,9 +739,8 @@ export async function runLongSessionTask({
   const { u8aToHex, hexToU8a } = await import(sdk.polkadot.utilUrl);
   const { api, meter } = await refreshLongSessionChainState({ state, sdkModule, model, computeChannel, u8aToHex });
   const blockMs = BigInt(api.consts.babe.expectedBlockTime.toString());
-  const maxLockSeconds = Number(LONG_SESSION_MAX_LOCK_BLOCKS * blockMs / 1000n);
-  const windowSeconds = Number(state.effectiveDurationSeconds ?? maxLockSeconds);
-  if (!Number.isSafeInteger(maxLockSeconds) || !Number.isSafeInteger(windowSeconds) || windowSeconds < maxTurns * turnTimeoutSeconds || windowSeconds > maxLockSeconds) {
+  const windowSeconds = Number(state.effectiveDurationSeconds ?? maxTurns * turnTimeoutSeconds);
+  if (!Number.isSafeInteger(windowSeconds) || windowSeconds < maxTurns * turnTimeoutSeconds) {
     throw new Error('LongSession signed-offer duration does not fit the chain-derived execution window');
   }
   const modelIdentity = { ...state.identity, backendModelName: state.identity.registryModel };

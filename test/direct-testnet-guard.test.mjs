@@ -1068,7 +1068,7 @@ test('LongSession accepts a one-turn signed offer and enforces only the requeste
   const requested = { offer: enough.offer, minerSignature: new Uint8Array(64) };
   assert.equal(selectPreflightSignedOffer([], enough, true, 17, [requested]).selected.offer.maxTurns, 17);
   const oneTurn = { offer: { ...row.offer, maxTurns: 1 }, minerSignature: new Uint8Array(64) };
-  assert.equal(selectPreflightSignedOffer([], oneTurn, true).selected.offer.maxTurns, 1);
+  assert.equal(selectPreflightSignedOffer([], oneTurn, true, 1, [oneTurn]).selected.offer.maxTurns, 1);
 });
 
 

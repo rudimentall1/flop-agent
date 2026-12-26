@@ -598,7 +598,7 @@ export function isFinalizedFailedOpenEvidence(state, journal, owner = '5CwFhhZoS
   if (!miner) return false;
   return (journal.entries ?? []).some(entry => {
     const channel = String(entry.channel ?? '').toLowerCase();
-    if (entry.kind !== 'open' || entry.status !== 'failed' || !/OfferNonceUsed/i.test(String(entry.reason ?? '')) ||
+    if (entry.kind !== 'open' || entry.status !== 'failed' ||
         entry.finalizedFee?.dispatchFailed !== true || BigInt(entry.finalizedFee?.actualFee ?? '0') <= 0n || !ids.has(channel)) return false;
     const record = (journal.channels ?? []).find(item => String(item.channel ?? '').toLowerCase() === channel);
     return record && record.miner === miner && String(record.state).toLowerCase() === 'closed' &&

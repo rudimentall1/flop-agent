@@ -107,11 +107,12 @@ test('direct-auto allows the full configured route-search budget plus startup ma
   assert.match(DIRECT_AUTO, /formatFlopAmount\(affordableCap\)\], ROUTE_PROBE_TIMEOUT_MS, recoveryRoute \?/);
 });
 
-test('autopilot runs the bounded 17-turn growing-context LongSession and keeps miner failover enabled', () => {
+test('autopilot uses the protocol turn ceiling and lets the signed SLA determine LongSession length', () => {
   const feeWindow = readConf('fee-window.conf');
   const route = readConf('route.conf');
   assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');
-  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '17');
+  assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '1024');
+  assert.equal(envValue(LEGACY_FEE_WINDOW, 'FLOP_LONG_SESSION_MAX_TURNS'), '1024');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TOKENS'), '512');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '90');
   assert.equal(envValue(LEGACY_FEE_WINDOW, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '90', 'legacy deployment copy must not restore the old 80-second abort');
@@ -120,8 +121,10 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_BUDGET_SECONDS'), '600', 'give the only currently verified model enough time to search the live signed-offer pool');
-  assert.ok(17 * 90 + 120 <= 1800, '17 turns at 90 seconds plus a 120-second cooperative-close reserve fit the 30-minute SLA');
-  assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS \+ LONG_SESSION_SETTLEMENT_BUFFER_SECONDS > 2040/);
+  assert.match(LONG_SESSION_RUNNER, /LONG_SESSION_MAX_LOCK_BLOCKS = 3600n/,
+    'the execution window is derived from the protocol 3600-block SLA and the chain block time');
+  assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS > 1024/);
+  assert.match(LONG_SESSION_RUNNER, /maxTurns > 1024/);
   assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
   assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);
   assert.match(DIRECT_TESTNET, /maxTurns: state.effectiveMaxTurns \?\? LONG_SESSION_MAX_TURNS/);
@@ -130,17 +133,17 @@ test('autopilot runs the bounded 17-turn growing-context LongSession and keeps m
   const longSession = readFileSync(join(HERE, '..', 'long-session-runner.mjs'), 'utf8');
   assert.match(longSession, /agent_voucher_instrument: 'Agent'/);
   assert.match(longSession, /miner_voucher_instruments_not_included: \['MinerInferenceFee', 'MinerBlockReward'\]/);
-  assert.match(DIRECT_TESTNET, /Require the protocol's minimum usable workflow, then adapt execution up to the miner's signed turn\/duration limit/);
+  assert.match(DIRECT_TESTNET, /adapt execution up to the miner's signed turn\/duration limit/);
   assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
     'SDK offer filtering must use the same LongSession minimum duration');
   assert.match(DIRECT_TESTNET, /new URL\('\/api\/endpoint-ads', ENDPOINT_DIRECTORY\)/,
     'endpoint directory must be queried even when the primary mailbox is unavailable');
   assert.match(DIRECT_TESTNET, /mergeOfferFeedsWithEndpointAds\(\{ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint \}\)/,
     'fallback FLOPMesh offers must be enriched with catalog escrow and live endpoint data');
-  assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_SECONDS = 3600/ ,
+  assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_BLOCKS = 3600n/ ,
     'LongSession accepts the currently advertised 3600-block signed offer ceiling');
   assert.match(DIRECT_TESTNET, /offer\.maxDuration <= maxLongSessionDurationBlocks/,
-    'preflight must reject signed offers longer than the 3600-second maximum lock');
+    'preflight must reject signed offers longer than the 3600-block protocol maximum');
   assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY: recoveryRoute \? '1' : '0'/,
     'preflight miner is preferred but other verified miners must remain eligible');
 });

@@ -59,19 +59,18 @@ const MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?
 const MIN_RELIABILITY_SCORE = Number(process.env.FLOP_MIN_RELIABILITY_SCORE ?? '0');
 if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_RELIABILITY_SCORE > 1) throw new Error('FLOP_MIN_RELIABILITY_SCORE must be between 0 and 1');
 const MAX_TOKENS = 512;
-const LONG_SESSION_MAX_TURNS = Number(process.env.FLOP_LONG_SESSION_MAX_TURNS ?? '17');
+const LONG_SESSION_MAX_TURNS = Number(process.env.FLOP_LONG_SESSION_MAX_TURNS ?? '1024');
 const LONG_SESSION_MAX_TOKENS = Number(process.env.FLOP_LONG_SESSION_MAX_TOKENS ?? '512');
 const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '90');
 const LONG_SESSION_SETTLEMENT_BUFFER_SECONDS = Number(process.env.FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS ?? '120');
-if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 || LONG_SESSION_MAX_TURNS > 17 ||
+if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 || LONG_SESSION_MAX_TURNS > 1024 ||
     !Number.isSafeInteger(LONG_SESSION_MAX_TOKENS) || LONG_SESSION_MAX_TOKENS < 64 || LONG_SESSION_MAX_TOKENS > 1024 ||
     !Number.isSafeInteger(LONG_SESSION_TURN_TIMEOUT_SECONDS) || LONG_SESSION_TURN_TIMEOUT_SECONDS < 15 || LONG_SESSION_TURN_TIMEOUT_SECONDS > 120 ||
-    !Number.isSafeInteger(LONG_SESSION_SETTLEMENT_BUFFER_SECONDS) || LONG_SESSION_SETTLEMENT_BUFFER_SECONDS < 60 ||
-    LONG_SESSION_MAX_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS + LONG_SESSION_SETTLEMENT_BUFFER_SECONDS > 2040) {
-  throw new Error('LongSession plan must use 3-17 turns, 64-1024 tokens per turn, 15-120s timeout, and <=2040s total turn budget');
+    !Number.isSafeInteger(LONG_SESSION_SETTLEMENT_BUFFER_SECONDS) || LONG_SESSION_SETTLEMENT_BUFFER_SECONDS < 60) {
+  throw new Error('LongSession plan must use 3-1024 turns, 64-1024 tokens per turn, and 15-120s per-turn timeout; execution count is derived from the signed SLA');
 }
 const MAX_DURATION_SECONDS = 1200;
-const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
+const LONG_SESSION_MAX_LOCK_BLOCKS = 3600n;
 // When > 0, direct-ask keeps the verified route and watches every block for a fee
 // window (projected opening fee <= --max-open-fee) instead of failing immediately.
 const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS ?? '0');
@@ -746,8 +745,8 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         const runtimeOptions = {
           api, signer: pair, miner, model, maxFlop: escrowCap,
-          // LongSession needs enough signed-offer time for the configured 17 × 60-second turn budget.
-          // Keep SDK preflight filtering aligned with the full bounded execution budget.
+          // Require only the minimum viable offer here. The selected signed offer's maxTurns and
+          // maxDuration determine the actual executable turn budget immediately below.
           maxDurationSeconds: requiredOfferDurationSeconds, via: 'offer',
           endpoint, indexerUrl: candidate.indexerUrl ?? offerSource,
         };
@@ -801,7 +800,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: SDK offer indexer lookup failed; relying on the mailbox row only as a refresh hint (${error.message})`);
         }
         const blockMs = BigInt(api.consts.babe.expectedBlockTime.toString());
-        const maxLongSessionDurationBlocks = (BigInt(LONG_SESSION_MAX_LOCK_SECONDS) * 1000n + blockMs - 1n) / blockMs;
+        const maxLongSessionDurationBlocks = LONG_SESSION_MAX_LOCK_BLOCKS;
         const offerSort = (a, b) => BigInt(a.offer.minEscrow) < BigInt(b.offer.minEscrow) ? -1
           : BigInt(a.offer.minEscrow) > BigInt(b.offer.minEscrow) ? 1
             : Number(b.offer.maxTurns) - Number(a.offer.maxTurns);
@@ -898,7 +897,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: endpoint proof not ready or identity mismatch`);
           continue;
         }
-        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, nonceUsed };
+        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, nonceUsed };
         break;
       } catch (error) {
         const detail = String(error?.message ?? error);
@@ -924,7 +923,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       throw new Error(`No verified direct Testnet route found after checking ${seenRoutes.size} miner/endpoint routes. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
     }
 
-    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, indexerUrl, minerCapacity, nonceUsed } = selectedRoute;
+    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl, minerCapacity, nonceUsed } = selectedRoute;
     const quoteKey = SessionKey.fromSeed(randomAsU8a(32));
     const accepted = {
       agent: pair.address,
@@ -958,7 +957,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     }
 
     return {
-      api, pair, runtime, identity, eligibleOffers, selectedOffer: selected, effectiveMaxTurns, liveOfferProbe: selectedRoute.liveOfferProbe, finalizedBlock, openFeeEstimate, settleFeeEstimate, feeMultiplierRaw, feeMultiplierSafe, voucherBalance, readMinerCapacity, minerCapacity,
+      api, pair, runtime, identity, eligibleOffers, selectedOffer: selected, effectiveMaxTurns,
+      effectiveDurationSeconds: effectiveBudget.durationSeconds,
+      maxLockSeconds: Number(LONG_SESSION_MAX_LOCK_BLOCKS * blockMs / 1000n), liveOfferProbe: selectedRoute.liveOfferProbe, finalizedBlock, openFeeEstimate, settleFeeEstimate, feeMultiplierRaw, feeMultiplierSafe, voucherBalance, readMinerCapacity, minerCapacity,
       miner, endpoint, indexerUrl, catalogMinEscrowFlop: candidate.minEscrowFlop, signedMinEscrow: selected.offer.minEscrow, requiredMinEscrow: escrowFloor.requiredRaw,
       report: {
         network: 'FLOP Testnet',
@@ -1010,7 +1011,8 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           max_duration_blocks: selected.offer.maxDuration.toString(),
           max_duration_seconds: effectiveBudget.durationSeconds,
           required_min_duration_seconds: effectiveBudget.requiredDurationSeconds,
-          max_lock_seconds: LONG_SESSION_MAX_LOCK_SECONDS,
+          max_lock_blocks: LONG_SESSION_MAX_LOCK_BLOCKS.toString(),
+          max_lock_seconds: Number(LONG_SESSION_MAX_LOCK_BLOCKS * blockMs / 1000n),
           expiry_block: selected.offer.expiry.toString(),
           nonce: selected.offer.nonce.toString(),
           nonce_used_at_preflight: nonceUsed,

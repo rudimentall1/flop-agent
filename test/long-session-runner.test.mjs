@@ -507,7 +507,7 @@ test('recovery mode refuses to open a second channel when the expected orphan is
 
 
 test('uses the full 3600-second signed-offer window for LongSession execution', () => {
-  assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
+  assert.equal(LONG_SESSION_WINDOW_SECONDS, 3600);
   assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
   const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
   const minerBytes = bytes(6), modelHash = bytes(1), enclaveKey = bytes(4);

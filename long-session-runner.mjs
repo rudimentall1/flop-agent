@@ -33,7 +33,7 @@ const LONG_SESSION_PHASES = [
   'Design the end-to-end architecture and explain the responsibilities and boundaries of each component.',
   'Specify the data model, message formats, state transitions and interfaces needed to implement the design.',
   'Detail the request-routing algorithm, candidate filtering, ranking and deterministic route selection.',
-  'Specify signed-offer validation, miner identity, model identity, enclave proof and replay/nonce protections.',
+  'Specify signed-offer validation, miner identity, model identity and enclave proof.',
   'Analyze calibration, capacity reservations, concurrency and how to reject stale or exhausted capacity before spending.',
   'Design the multi-turn execution lifecycle: growing conversation history, idempotency, turn limits and context management.',
   'Build the escrow and fee policy. Distinguish minimum required escrow, per-channel ceiling, top-ups, daily spend and protected reserve.',
@@ -123,15 +123,8 @@ function asHex(value) {
   return '';
 }
 
-export async function filterUnusedSignedOffers(offers, { runtime, miner, matchesOffer = () => true }) {
-  const candidates = Array.isArray(offers) ? offers.filter(item => item?.offer && matchesOffer(item.offer)) : [];
-  const unused = [];
-  for (const item of candidates) {
-    if (item.offer.nonce === undefined || item.offer.nonce === null) continue;
-    const used = await runtime.offerNonceUsed(miner, BigInt(String(item.offer.nonce)));
-    if (!used) unused.push(item);
-  }
-  return unused;
+export async function filterUnusedSignedOffers(offers, { matchesOffer = () => true } = {}) {
+  return Array.isArray(offers) ? offers.filter(item => item?.offer && matchesOffer(item.offer)) : [];
 }
 
 export function summarizeJournalAccounting(snapshot) {
@@ -147,94 +140,12 @@ export function summarizeJournalAccounting(snapshot) {
   };
 }
 
-export async function openWithOfferNonceRetry({ open, refreshOffers, journal, api, initialEntryHashes = [], maxRetries = 3 }) {
-  const knownHashes = new Set(initialEntryHashes.map(value => String(value).toLowerCase()));
-  let retries = 0;
-  while (true) {
-    try {
-      return { session: await open(), attempts: retries + 1 };
-    } catch (error) {
-      const message = String(error?.message ?? error);
-      const preSubmitUsedNonce = /miner-signed offer nonce was already used on-chain/i.test(message);
-      const noSignedOffer = /runtime has no unconsented open constants to price a bare open|no fresh signed offer|no available signed offer/i.test(message);
-      if (!preSubmitUsedNonce && !noSignedOffer && !/OfferNonceUsed/i.test(message)) throw error;
-      const snapshot = await captureLockedJournalSnapshot(journal);
-      const newEntries = snapshot.entries.filter(entry => {
-        const hash = String(entry?.txHash ?? '').toLowerCase();
-        return hash && !knownHashes.has(hash);
-      });
-      const failed = [...newEntries].reverse().find(entry => entry.kind === 'open' && entry.status === 'failed' && /OfferNonceUsed/i.test(String(entry.reason ?? '')));
-      if (failed) {
-        if (!failed.channel || failed.finalizedFee?.dispatchFailed !== true) {
-          throw new Error(`DISPATCH_FAILED: OfferNonceUsed lacks finalized failed-open fee evidence: ${message}`, { cause: error });
-        }
-        const channel = await api.query.computeChannel.channels(failed.channel);
-        if (channel.isSome) throw new Error(`DISPATCH_FAILED: OfferNonceUsed but channel ${failed.channel} exists; refusing duplicate open`, { cause: error });
-        knownHashes.add(String(failed.txHash).toLowerCase());
-      } else {
-        const uncertainOpen = newEntries.some(entry => entry.kind === 'open' && entry.status !== 'failed');
-        if ((!preSubmitUsedNonce && !noSignedOffer) || uncertainOpen) {
-          throw new Error(`DISPATCH_FAILED: OfferNonceUsed without conclusive pre-submit or finalized failed-open evidence: ${message}`, { cause: error });
-        }
-      }
-      if (retries >= maxRetries) throw new Error(`DISPATCH_FAILED: fresh signed-offer retry limit ${maxRetries} reached after ${retries + 1} open attempts`, { cause: error });
-      const freshOffers = await refreshOffers();
-      if (!Array.isArray(freshOffers)) throw new Error('PRE_SUBMIT: signed-offer refresh returned an invalid response', { cause: error });
-      retries += 1;
-    }
-  }
+export async function openWithOfferNonceRetry({ open }) {
+  return { session: await open(), attempts: 1 };
 }
 
-export async function turnWithOfferNonceRetry({ turn, journal, api, reconcile = null, initialEntryHashes = [], maxRetries = 1, failedOpenAttempts = [] }) {
-  const knownHashes = new Set(initialEntryHashes.map(value => String(value).toLowerCase()));
-  for (const attempt of failedOpenAttempts) {
-    if (attempt.tx_hash) knownHashes.add(String(attempt.tx_hash).toLowerCase());
-  }
-  let retries = 0;
-  while (true) {
-    try {
-      const result = await turn();
-      const snapshot = await captureLockedJournalSnapshot(journal);
-      return { result, attempts: retries + 1 };
-    } catch (error) {
-      const message = String(error?.message ?? error);
-      if (!/OfferNonceUsed/i.test(message)) throw error;
-      // The SDK marks a finalized dispatch failure first; fee proof and channel absence are
-      // persisted by its read-only reconciler. Do that before deciding whether another open is safe.
-      if (typeof reconcile === 'function') {
-        try { await reconcile(); }
-        catch (reconcileError) {
-          throw new Error(`DISPATCH_FAILED: OfferNonceUsed could not be reconciled safely: ${reconcileError.message}`, { cause: error });
-        }
-      }
-      const snapshot = await captureLockedJournalSnapshot(journal);
-      const newEntries = snapshot.entries.filter(entry => {
-        const hash = String(entry?.txHash ?? '').toLowerCase();
-        return hash && !knownHashes.has(hash);
-      });
-      const failed = [...newEntries].reverse().find(entry => entry.kind === 'open'
-        && entry.status === 'failed' && /OfferNonceUsed/i.test(String(entry.reason ?? '')));
-      if (!failed?.channel || failed.finalizedFee?.dispatchFailed !== true) {
-        throw new Error(`DISPATCH_FAILED: OfferNonceUsed without finalized failed-open journal evidence: ${message}`, { cause: error });
-      }
-      const channel = await api.query.computeChannel.channels(failed.channel);
-      if (channel.isSome) {
-        throw new Error(`DISPATCH_FAILED: OfferNonceUsed but channel ${failed.channel} exists; manual reconciliation required`, { cause: error });
-      }
-      const failedHash = String(failed.txHash ?? '').toLowerCase();
-      if (failedHash) knownHashes.add(failedHash);
-      failedOpenAttempts.push({
-        channel_id: failed.channel,
-        tx_hash: failed.txHash ?? null,
-        fee_flop: formatFlopAmount(BigInt(failed.finalizedFee.actualFee ?? '0')),
-        reason: String(failed.reason),
-      });
-      if (retries >= maxRetries) {
-        throw new Error(`SAFE_DISPATCH_FAILED: miner offer nonce was consumed again after ${retries + 1} turn attempts; every failed open was finalized and no channel was created`, { cause: error });
-      }
-      retries += 1;
-    }
-  }
+export async function turnWithOfferNonceRetry({ turn }) {
+  return { result: await turn(), attempts: 1 };
 }
 
 export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 1 } = {}) {
@@ -260,9 +171,9 @@ export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 1 } = {}
     && !offer.forward;
 }
 
-export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = null, maxEscrow, minTurns = 1 }) {
+export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, blockMs, minWindowSeconds = null, maxEscrow, minTurns = 1 }) {
   const offer = signedOffer?.offer;
-  if (!matchesVerifiedOfferIdentity(offer, state, { minTurns }) || nonceUsed === true) return false;
+  if (!matchesVerifiedOfferIdentity(offer, state, { minTurns })) return false;
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) return false;
   const requiredWindowSeconds = minWindowSeconds ?? minTurns * LONG_SESSION_TURN_TIMEOUT_SECONDS;
   const minWindowBlocks = (BigInt(requiredWindowSeconds) * 1000n + blockMs - 1n) / blockMs;
@@ -296,7 +207,6 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
     throw new Error('offer open lacks a verified endpoint proof and live signed-offer probe');
   }
   const nonce = String(offer.nonce ?? '');
-  if (!/^\d+$/.test(nonce)) throw new Error('miner-signed offer nonce is invalid');
   const sla = offer.sla ?? {};
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) throw new Error('chain block time is invalid');
   const requiredWindowBlocks = (BigInt(minTurns * turnTimeoutSeconds) * 1000n + blockMs - 1n) / blockMs;
@@ -352,7 +262,6 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
   if (!Number.isSafeInteger(maxTurns) || maxTurns < minTurns || maxTurns > 1024 || maxDuration < requiredWindowBlocks || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/${requiredWindowBlocks}-block minimum offer window`);
   const escrow = BigInt(String(escrowRaw));
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
-  if (!/^\d+$/.test(String(nonce))) throw new Error('bare open channel nonce is invalid');
   return { escrow, nonce: String(nonce), enclaveKey: asHex(enclaveKey), signedMinEscrow: BigInt(String(offer.minEscrow ?? offer.min_escrow ?? state.signedMinEscrow ?? 0)) };
 }
 
@@ -831,9 +740,8 @@ export async function runLongSessionTask({
     indexerUrl: state.indexerUrl, turnTimeoutSeconds, walletEvidence: true, fetchImpl: trackedFetch,
   };
   const runtime = await computeChannel.createLongSessionRuntime(runtimeConfig);
-  const preflightOfferNonce = String(state.report?.selected_offer?.nonce ?? '');
   const preflightOfferTurns = Number(state.report?.selected_offer?.max_turns ?? 0);
-  if (!/^\d+$/.test(preflightOfferNonce) || !Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < maxTurns) {
+  if (!Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < maxTurns) {
     throw new Error(`preflight-verified route does not support the required ${maxTurns}-turn workflow`);
   }
   const blockMs = BigInt(api.consts.babe.expectedBlockTime.toString());
@@ -851,7 +759,7 @@ export async function runLongSessionTask({
     const seen = new Set();
     return filtered.filter(item => {
       const offer = item.offer ?? item;
-      const key = `${String(offer.miner ?? state.miner).toLowerCase()}:${String(offer.nonce ?? '')}`;
+      const key = `${String(offer.miner ?? state.miner).toLowerCase()}:${String(offer.modelHash ?? offer.model_hash ?? '')}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -916,8 +824,6 @@ export async function runLongSessionTask({
     if (method === 'openChannelWithOffer' || method === 'openChannelWithProfiledOffer') {
       const verified = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns, turnTimeoutSeconds, blockMs: BigInt(api.consts.babe.expectedBlockTime.toString()) });
       signedMinEscrowForGuard = verified.signedMinEscrow;
-      const used = await api.query.computeChannel.usedOfferNonces(state.miner, verified.nonce);
-      if (used.isSome) throw new Error('miner-signed offer nonce was already used on-chain');
       const capacity = await state.readMinerCapacity(api, state.miner);
       const capacityCheck = assessMinerCapacity(capacity);
       if (!capacityCheck.eligible) throw new Error(`long-session miner no longer has verified capacity: ${capacityCheck.reason}`);
@@ -988,7 +894,7 @@ export async function runLongSessionTask({
   longSession = openResult.session;
   } catch (error) {
     await journal.release();
-    const dispatchFailed = /OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed/i.test(String(error?.message ?? error));
+    const dispatchFailed = /DISPATCH_FAILED|ExtrinsicFailed/i.test(String(error?.message ?? error));
     throw new Error(`${dispatchFailed ? 'DISPATCH_FAILED' : 'PRE_SUBMIT'}: long-session initialization failed: ${error.message}`, { cause: error });
   }
 

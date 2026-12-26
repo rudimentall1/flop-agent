@@ -609,7 +609,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     let discoveryStatus = `primary mailbox: ${mailboxStatus}; endpoint directory: ${endpointDirectoryStatus}`;
     if (candidateRows.length > 0) {
       // Keep fallback offers in the same verification queue: primary offers may all fail
-      // later live checks (capacity, nonce, calibration, endpoint proof or fresh SDK signature).
+      // later live checks (capacity, calibration, endpoint proof or fresh SDK signature).
       try {
         const fallbackRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
         const fallbackMerge = mergeOfferFeedsWithEndpointAds({ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint });
@@ -793,7 +793,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           catch (error) { failures.push(`${miner}: SDK POST /session/offer unavailable; trying eligible SDK-indexed signed offers: ${error.message}`); }
           requestedEligibleOffers = requestedOffers.filter(item => {
             const offer = item?.offer;
-            if (!offer || offer.nonce == null || offer.forward === true) return false;
+            if (!offer || offer.forward === true) return false;
             const offerMiner = offer.miner?.toString?.() ?? String(offer.miner ?? '');
             const offerModelHash = (typeof offer.modelHash === 'string' ? offer.modelHash : u8aToHex(offer.modelHash)).toLowerCase();
             return offerMiner === miner && offerModelHash === u8aToHex(identity.modelHash).toLowerCase()
@@ -855,7 +855,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: endpoint proof not ready or identity mismatch`);
           continue;
         }
-        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, nonceUsed };
+        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, };
         break;
       } catch (error) {
         const detail = String(error?.message ?? error);
@@ -881,7 +881,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       throw new Error(`No verified direct Testnet route found after checking ${seenRoutes.size} miner/endpoint routes. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
     }
 
-    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl, minerCapacity, nonceUsed } = selectedRoute;
+    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl, minerCapacity, } = selectedRoute;
     const quoteKey = SessionKey.fromSeed(randomAsU8a(32));
     const accepted = {
       agent: pair.address,
@@ -973,8 +973,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           max_lock_seconds: effectiveBudget.durationSeconds,
           expiry_block: selected.offer.expiry.toString(),
           nonce: selected.offer.nonce.toString(),
-          nonce_used_at_preflight: nonceUsed,
-          fresh_offer_required: nonceUsed || selectedOfferSource === 'mailbox-refresh-hint',
           offer_source: selectedOfferSource,
           capacity_free_slots: candidate.capacity_free_slots ?? null,
           enclave_matches_v2_proof: true,
@@ -1119,12 +1117,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         const actualOffer = callArgs[0];
         const offerMiner = actualOffer?.miner?.toString?.();
         if (offerMiner && offerMiner !== state.miner) throw new Error('SDK selected a miner different from the verified endpoint');
-        const offerNonce = actualOffer?.nonce?.toString?.();
-        if (!offerNonce) throw new Error('SDK open call did not expose a miner offer nonce');
-        const expectedOfferNonce = state.selectedOffer?.offer?.nonce;
-        if (expectedOfferNonce != null && BigInt(offerNonce) !== BigInt(String(expectedOfferNonce))) {
-          throw new Error('PRE_SUBMIT: SDK selected a different signed offer than preflight verified; no transaction submitted');
-        }
+        const offerNonce = actualOffer?.nonce?.toString?.() ?? null;
         if (typeof state.readMinerCapacity !== 'function') {
           throw new Error('PRE_SUBMIT: SDK cannot verify finalized miner capacity; nothing was submitted');
         }

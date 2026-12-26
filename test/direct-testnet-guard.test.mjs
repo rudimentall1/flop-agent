@@ -338,7 +338,7 @@ test('classifies transient session-offer indexer failures for a safe read-only f
   assert.equal(isRetryableIndexerError(new Error('session offer discovery HTTP 503; check that this indexer serves GET /api/session-offers')), true);
   assert.equal(isRetryableIndexerError(new Error('fetch failed: ECONNRESET')), true);
   assert.equal(isRetryableIndexerError(new Error('session offer discovery HTTP 404')), false);
-  assert.equal(isRetryableIndexerError(new Error('offer nonce already used')), false);
+  assert.equal(isRetryableIndexerError(new Error('arbitrary application error')), false);
 });
 
 
@@ -797,18 +797,18 @@ test('counts actual miner-paid compute, not the full escrow, against the daily s
   assert.equal(settledInferenceSpendRaw({ ...report, settlement: { ...report.settlement, cooperative: false } }), 0n);
 });
 
-test('only treats a reconciled nonce collision as a safe dispatch failure', async () => {
+test('only treats an explicitly reconciled dispatch failure as safe', async () => {
   const { isVerifiedDispatchFailure } = await import('../direct-testnet-guard.mjs');
   assert.equal(isVerifiedDispatchFailure('SAFE_DISPATCH_FAILED: every failed open was finalized and no channel was created'), true);
-  assert.equal(isVerifiedDispatchFailure('DISPATCH_FAILED: OfferNonceUsed without finalized evidence'), false);
-  assert.equal(isVerifiedDispatchFailure('OfferNonceUsed'), false);
+  assert.equal(isVerifiedDispatchFailure('DISPATCH_FAILED: dispatch failure without finalized evidence'), false);
+  assert.equal(isVerifiedDispatchFailure('dispatch failure'), false);
 });
 
 test('only treats an explicit pre-submit marker as a safe retry after a CLI failure', async () => {
   const { isDefinitelyPreSubmitFailure } = await import('../direct-testnet-guard.mjs');
   assert.equal(isDefinitelyPreSubmitFailure('PRE_SUBMIT: RPC unreachable before wallet preflight; no transaction submitted'), true);
   assert.equal(isDefinitelyPreSubmitFailure('{\"execution_error\":\"PRE_SUBMIT: signed min_escrow is unavailable\"}'), true, 'explicit pre-submit markers remain safe when nested in a JSON report');
-  assert.equal(isDefinitelyPreSubmitFailure('{\"execution_error\":\"PRE_SUBMIT: computeChannel.OfferNonceUsed\"}'), false, 'a finalized dispatch failure is never reclassified as pre-submit');
+  assert.equal(isDefinitelyPreSubmitFailure('{\"execution_error\":\"PRE_SUBMIT: ExtrinsicFailed\"}'), false, 'a finalized dispatch failure is never reclassified as pre-submit');
   assert.equal(isDefinitelyPreSubmitFailure('RPC unreachable while waiting for settlement'), false);
   assert.equal(isDefinitelyPreSubmitFailure('channel open outcome unknown'), false);
   assert.equal(isDefinitelyPreSubmitFailure('opening escrow 450000000000000000 would pass the lifetime budget'), true);
@@ -1094,18 +1094,17 @@ test('fallback FLOPMesh offers are enriched from endpoint directory when primary
 });
 
 
-test('a finalized OfferNonceUsed failed-open journal safely clears only the matching manual lock', () => {
+test('a finalized failed-open journal safely clears only the matching manual lock', () => {
   const channel = '0x' + 'ab'.repeat(32);
   const owner = '5CwFhhZoS2LP5tWAzurDznL949zEemjePH1XBdw6grgyrEPB';
   const miner = '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC';
-  const state = { status: 'manual_reconcile_required', miner, submittedMiner: miner, detail: `OfferNonceUsed \"turns\": 0 \"voucher_delta_flop\": \"0\" channel ${channel}` };
+  const state = { status: 'manual_reconcile_required', miner, submittedMiner: miner, detail: `"turns": 0 "voucher_delta_flop": "0" channel ${channel}` };
   const journal = { owner, genesis: '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800',
-    entries: [{ kind: 'open', channel, status: 'failed', reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '464887311545442293' } }],
+    entries: [{ kind: 'open', channel, status: 'failed', reason: 'computeChannel.ExtrinsicFailed', finalizedFee: { dispatchFailed: true, actualFee: '464887311545442293' } }],
     channels: [{ channel, miner, state: 'closed', turns: 0, note: 'never opened' }] };
   assert.equal(isFinalizedFailedOpenEvidence(state, journal, owner), true);
   assert.equal(isFinalizedFailedOpenEvidence(state, { ...journal, owner: 'wrong' }, owner), false);
   assert.equal(isFinalizedFailedOpenEvidence(state, { ...journal, entries: [{ ...journal.entries[0], finalizedFee: { dispatchFailed: false, actualFee: '1' } }] }, owner), false);
-  assert.equal(isFinalizedFailedOpenEvidence({ ...state, detail: 'OfferNonceUsed' }, journal, owner), false);
   assert.equal(isFinalizedFailedOpenEvidence(state, { ...journal, channels: [{ ...journal.channels[0], state: 'open' }] }, owner), false);
 });
 

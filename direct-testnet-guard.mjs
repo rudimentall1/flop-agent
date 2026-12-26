@@ -524,7 +524,7 @@ export function isVerifiedDispatchFailure(output) {
 
 export function isDefinitelyPreSubmitFailure(output) {
   if (typeof output !== 'string') return false;
-  if (/OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed|dispatchFailed/i.test(output)) return false;
+  if (/DISPATCH_FAILED|ExtrinsicFailed|dispatchFailed/i.test(output)) return false;
   return /PRE_SUBMIT:/i.test(output) || /opening escrow [0-9]+ would pass the lifetime budget/i.test(output);
 }
 
@@ -549,7 +549,7 @@ export function isSafePreSubmitNoOpenReport(report) {
   if (!report || report.channel_id || (report.channel_ids ?? []).length > 0 ||
       Number(report.escrow_flop ?? 0) !== 0 || (report.turns ?? []).length > 0 ||
       report.settlement_tx || (report.failed_open_attempts ?? []).length > 0) return false;
-  return /runtime has no unconsented open constants to price a bare open|miner-signed offer nonce was already used on-chain|no fresh signed offer|no available signed offer|SDK selected a different signed offer/i.test(String(report.execution_error ?? ''));
+  return /runtime has no unconsented open constants to price a bare open|no fresh signed offer|no available signed offer|SDK selected a different signed offer/i.test(String(report.execution_error ?? ''));
 }
 
 export function isAbandonableZeroTurnOrphanReport(report, state) {
@@ -592,13 +592,13 @@ export function isFinalizedFailedOpenEvidence(state, journal, owner = '5CwFhhZoS
   if (!state || state.status !== 'manual_reconcile_required' || !journal || journal.owner !== owner) return false;
   if (journal.genesis !== '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800') return false;
   const detail = String(state.detail ?? '');
-  if (!/OfferNonceUsed/i.test(detail) || !/\"turns\"\s*:\s*0/.test(detail) || !/\"voucher_delta_flop\"\s*:\s*\"0\"/.test(detail)) return false;
+  if (!/\"turns\"\s*:\s*0/.test(detail) || !/\"voucher_delta_flop\"\s*:\s*\"0\"/.test(detail)) return false;
   const ids = new Set([...detail.matchAll(/0x[0-9a-fA-F]{64}/g)].map(match => match[0].toLowerCase()));
   const miner = String(state.submittedMiner ?? state.miner ?? '');
   if (!miner) return false;
   return (journal.entries ?? []).some(entry => {
     const channel = String(entry.channel ?? '').toLowerCase();
-    if (entry.kind !== 'open' || entry.status !== 'failed' || !/OfferNonceUsed/i.test(String(entry.reason ?? '')) ||
+    if (entry.kind !== 'open' || entry.status !== 'failed' ||
         entry.finalizedFee?.dispatchFailed !== true || BigInt(entry.finalizedFee?.actualFee ?? '0') <= 0n || !ids.has(channel)) return false;
     const record = (journal.channels ?? []).find(item => String(item.channel ?? '').toLowerCase() === channel);
     return record && record.miner === miner && String(record.state).toLowerCase() === 'closed' &&
@@ -742,7 +742,7 @@ export function normalizeMailboxSignedOffer(row) {
     };
     if (!Number.isSafeInteger(offer.precision) || !isValidOfferTurnLimit(offer.maxTurns) ||
         !Number.isSafeInteger(offer.reattestEvery) || offer.reattestEvery < 1 ||
-        offer.minEscrow < 0n || offer.maxDuration <= 0n || offer.expiry <= 0n || offer.nonce < 0n) return null;
+        offer.minEscrow < 0n || offer.maxDuration <= 0n || offer.expiry <= 0n) return null;
     return { offer, minerSignature };
   } catch {
     return null;

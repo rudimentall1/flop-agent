@@ -185,11 +185,16 @@ export function settlementIsConfirmed(channelState, settlement) {
 }
 
 export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 1, requestedOffers = []) {
-  // For paid LongSession opens, only a fresh miner-signed POST /session/offer response
-  // is accepted. Indexer and mailbox rows are discovery hints, not the open payload.
-  if (!longSessionEnabled || !Array.isArray(requestedOffers)) return { selected: null, source: null };
-  const requestedSelected = requestedOffers.find(item => isValidLongSessionOfferTurnLimit(item?.offer?.maxTurns, minTurns));
-  return requestedSelected ? { selected: requestedSelected, source: 'sdk-request' } : { selected: null, source: null };
+  // Prefer a fresh POST response when available, but never let an empty/failed POST
+  // discard a valid SDK-indexed signed offer. mailboxRow remains discovery-only.
+  const requestedSelected = longSessionEnabled && Array.isArray(requestedOffers)
+    ? requestedOffers.find(item => isValidLongSessionOfferTurnLimit(item?.offer?.maxTurns, minTurns))
+    : null;
+  if (requestedSelected) return { selected: requestedSelected, source: 'sdk-request' };
+  const indexedSelected = Array.isArray(sdkEligibleOffers)
+    ? sdkEligibleOffers.find(item => isValidLongSessionOfferTurnLimit(item?.offer?.maxTurns, minTurns))
+    : null;
+  return indexedSelected ? { selected: indexedSelected, source: 'sdk-indexer' } : { selected: null, source: null };
 }
 
 export function minerReliabilityScore(stats) {

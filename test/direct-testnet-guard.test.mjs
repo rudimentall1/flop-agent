@@ -35,6 +35,7 @@ import {
   normalizeMailboxSignedOffer,
   selectPreflightSignedOffer,
   isOfferExpiredAtBlock,
+  secondsToBlocksCeil,
 } from '../direct-testnet-guard.mjs';
 
 test('finds the latest faucet grant to the wallet in explorer transactions', () => {
@@ -1206,6 +1207,28 @@ test('an open dispute alone does not disqualify a miner; upheld fraud still does
     ['upheld-fraud', { settledCount: 10, disputeCount: 0, fraudCount: 1 }],
   ]);
   assert.deepEqual(selectRoutableOffers(rows, 'qwen/qwen3-4b', 1000n, 1200, 580000n, reliability).map(item => item.offer.miner), ['open-dispute']);
+});
+
+test('signed offer duration seconds are converted to finalized-chain blocks using ceiling', () => {
+  assert.equal(secondsToBlocksCeil(270, 6000), 45n);
+  assert.equal(secondsToBlocksCeil(271, 6000), 46n);
+  assert.equal(secondsToBlocksCeil(1, 6000), 1n);
+  assert.throws(() => secondsToBlocksCeil(270, 0), /block time/i);
+  const row = { offer: { miner: 'short-valid', minEscrow: '100', maxDuration: '45', expiry: '600001', maxTurns: 3 },
+    endpoint: 'https://short-valid.example', model_slug: 'qwen/qwen3-14b', routable: true, capacity_fits: true };
+  assert.equal(selectRoutableOffers([row], 'qwen/qwen3-14b', 1000n, secondsToBlocksCeil(270, 6000), 580000n).length, 1);
+});
+
+test('one signed mailbox offer is joined to every distinct matching miner endpoint', () => {
+  const modelHash = '0xmodel';
+  const offer = { offer: { miner: 'multi', modelHash, minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, minerSignature: 'signed' };
+  const ads = [
+    { miner: 'multi', modelHash, endpoint: 'https://m1.example', ready: true },
+    { miner: 'multi', modelHash, endpoint: 'https://m2.example', ready: true },
+    { miner: 'multi', modelHash, endpoint: 'https://m1.example', ready: true },
+  ];
+  const joined = mergeMailboxOffersWithEndpointAds([offer], ads, 'qwen/qwen3-14b', modelHash);
+  assert.deepEqual(joined.map(row => row.endpoint), ['https://m1.example', 'https://m2.example']);
 });
 
 test('endpoint directory readiness and cached capacity are hints, not final eligibility gates', () => {

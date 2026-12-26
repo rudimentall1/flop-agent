@@ -271,7 +271,7 @@ test('selects only fresh routable signed-offer candidates and ranks by escrow', 
     row('wrong-model', '1000000000000000000', { model_slug: 'other' }),
   ];
   const selected = selectRoutableOffers(rows, 'qwen/qwen3-4b', 5_000_000_000_000_000_000n, 1200, 580000n);
-  assert.deepEqual(selected.map(x => x.offer.miner), ['cheap', 'expensive']);
+  assert.deepEqual(selected.map(x => x.offer.miner), ['unroutable', 'cheap', 'expensive']);
 });
 
 test('does not rank by reputation; cheaper valid offer wins and upheld fraud remains excluded', () => {
@@ -453,9 +453,9 @@ test('does not impose a subjective reliability floor on autonomous routing', asy
   assert.deepEqual(selected.map(x => x.offer.miner), ['weak', 'strong']);
 });
 
-test('uses signed and endpoint minimum escrow but not an advisory recommendation', async () => {
+test('uses only the signed offer minimum escrow for route eligibility', async () => {
   const { effectiveOfferEscrow, effectivePreflightEscrow } = await import('../direct-testnet-guard.mjs');
-  assert.equal(effectiveOfferEscrow({ offer: { minEscrow: '3000000000000000000' }, minEscrowFlop: '4.5', recommendedEscrowFlop: '5' }), 4_500_000_000_000_000_000n);
+  assert.equal(effectiveOfferEscrow({ offer: { minEscrow: '3000000000000000000' }, minEscrowFlop: '4.5', recommendedEscrowFlop: '5' }), 3_000_000_000_000_000_000n);
   assert.equal(effectivePreflightEscrow({ min_escrow_flop: '3.1', endpoint_min_escrow_flop: '3.2', endpoint_recommended_escrow_flop: '3.5' }), 3_200_000_000_000_000_000n);
 });
 
@@ -937,10 +937,10 @@ test('used listing nonce can be a route hint only when LongSession will request 
 });
 
 
-test('LongSession requires at least three turns while the generic offer parser accepts any positive limit', () => {
+test('LongSession accepts any positive signed turn limit while the generic offer parser remains permissive', () => {
   assert.equal(isValidOfferTurnLimit(1), true);
-  assert.equal(isValidLongSessionOfferTurnLimit(1), false);
-  assert.equal(isValidLongSessionOfferTurnLimit(2), false);
+  assert.equal(isValidLongSessionOfferTurnLimit(1), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(2), true);
   assert.equal(isValidLongSessionOfferTurnLimit(3), true);
   assert.equal(isValidLongSessionOfferTurnLimit(1024), true);
   assert.equal(isValidLongSessionOfferTurnLimit(0), false);
@@ -979,7 +979,7 @@ test('requires an SDK-indexed or freshly requested signed offer; mailbox hints a
   assert.equal(fromRequest.selected, requested);
   const oneTurnRow = { ...row, offer: { ...row.offer, maxTurns: 1 } };
   const oneTurnRequest = { offer: oneTurnRow.offer, minerSignature: new Uint8Array(64) };
-  assert.equal(selectPreflightSignedOffer([], oneTurnRow, true, 3, [oneTurnRequest]).selected, null);
+  assert.equal(selectPreflightSignedOffer([], oneTurnRow, true, 1, [oneTurnRequest]).selected, oneTurnRequest);
   const sdkOffer = { offer: { nonce: 67890n, maxTurns: 3 }, minerSignature: new Uint8Array(64) };
   assert.equal(selectPreflightSignedOffer([sdkOffer], row, true).selected, null);
 });
@@ -1054,7 +1054,9 @@ test('fully_reserved finalized miner capacity is classified as a retryable capac
   assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=0'), true);
 });
 
-test('LongSession offer selection enforces the requested turn budget, not merely three turns', () => {
+test('LongSession accepts a one-turn signed offer and enforces only the requested turn budget', () => {
+  assert.equal(isValidLongSessionOfferTurnLimit(1), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(1, 1), true);
   assert.equal(isValidLongSessionOfferTurnLimit(16, 17), false);
   assert.equal(isValidLongSessionOfferTurnLimit(17, 17), true);
   assert.equal(isValidLongSessionOfferTurnLimit(1024, 17), true);
@@ -1065,6 +1067,8 @@ test('LongSession offer selection enforces the requested turn budget, not merely
   const enough = { ...row, offer: { ...row.offer, maxTurns: 17 } };
   const requested = { offer: enough.offer, minerSignature: new Uint8Array(64) };
   assert.equal(selectPreflightSignedOffer([], enough, true, 17, [requested]).selected.offer.maxTurns, 17);
+  const oneTurn = { offer: { ...row.offer, maxTurns: 1 }, minerSignature: new Uint8Array(64) };
+  assert.equal(selectPreflightSignedOffer([], oneTurn, true, 1, [oneTurn]).selected.offer.maxTurns, 1);
 });
 
 
@@ -1255,4 +1259,18 @@ test('mailbox pagination continues beyond the first 1000 offers', async () => {
   });
   assert.equal(rows.length, 1100);
   assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
+});
+
+
+test('route discovery ignores stale directory routing and cached-capacity flags', () => {
+  const row = { offer: { miner: 'directory-stale', minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, endpoint: 'https://directory-stale.example', model_slug: 'qwen/qwen3-14b', routable: false, capacity_fits: false, capacity_free_slots: 0 };
+  const selected = selectRoutableOffers([row], 'qwen/qwen3-14b', 1000n, 1200, 580000n);
+  assert.deepEqual(selected.map(item => item.offer.miner), ['directory-stale']);
+});
+
+
+test('LongSession signed duration has no arbitrary 3600-block ceiling', () => {
+  const { maxTurns, durationSeconds } = effectiveLongSessionTurnBudget({ targetTurns: 1024, offerMaxTurns: 1024, offerMaxDuration: 7200n, blockMs: 6000n, minTurns: 1 });
+  assert.equal(maxTurns, 1024);
+  assert.equal(durationSeconds, 43200);
 });

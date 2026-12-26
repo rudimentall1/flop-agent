@@ -184,7 +184,7 @@ export function settlementIsConfirmed(channelState, settlement) {
   }
 }
 
-export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 3, requestedOffers = []) {
+export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 1, requestedOffers = []) {
   // For paid LongSession opens, only a fresh miner-signed POST /session/offer response
   // is accepted. Indexer and mailbox rows are discovery hints, not the open payload.
   if (!longSessionEnabled || !Array.isArray(requestedOffers)) return { selected: null, source: null };
@@ -215,10 +215,9 @@ export function minerReliabilityScore(stats) {
 }
 
 export function effectiveOfferEscrow(row) {
-  const offerMin = BigInt(row.offer.minEscrow);
-  const directoryMin = row.minEscrowFlop == null ? 0n : parseFlopAmount(String(row.minEscrowFlop));
-  // Directory recommendations are advisory. Only the signed offer and explicit directory minimum are mandatory.
-  return offerMin > directoryMin ? offerMin : directoryMin;
+  // The miner-signed offer is authoritative. Directory minimum/recommended escrow
+  // fields are stale advisory metadata and must not veto an otherwise valid route.
+  return BigInt(row.offer.minEscrow);
 }
 
 export function secondsToBlocksCeil(seconds, blockMs) {
@@ -284,10 +283,12 @@ export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, fi
       if (stats && Number(stats.fraudCount ?? stats.fraudUpheld ?? 0) > 0) return false;
       // Reputation scores are not a protocol eligibility rule. Keep unknown/low-history miners eligible.
       // Explicit upheld fraud/dispute evidence remains a separate safety exclusion above.
-      return row.routable === true && row.capacity_fits === true &&
-        typeof row.endpoint === 'string' && row.endpoint.startsWith('https://') &&
+      // Directory routing/readiness and cached-capacity flags are advisory and may be stale.
+      // Keep protocol-backed constraints here; finalized capacity and live endpoint health
+      // are checked against the chain and miner later in the candidate loop.
+      return typeof row.endpoint === 'string' && row.endpoint.startsWith('https://') &&
         row.model_slug === modelSlug &&
-        effectiveOfferEscrow(row) <= maxEscrow &&
+        BigInt(offer.minEscrow) <= maxEscrow &&
         BigInt(offer.maxDuration) >= BigInt(minDuration) &&
         BigInt(offer.expiry) > finalizedBlock;
     } catch {
@@ -704,9 +705,9 @@ export function isOfferExpiredAtBlock(expiry, currentBlock) {
   }
 }
 
-export function isValidLongSessionOfferTurnLimit(value, minTurns = 3) {
+export function isValidLongSessionOfferTurnLimit(value, minTurns = 1) {
   const turns = Number(value);
-  return Number.isSafeInteger(minTurns) && minTurns >= 3 && Number.isSafeInteger(turns) && turns >= minTurns;
+  return Number.isSafeInteger(minTurns) && minTurns >= 1 && Number.isSafeInteger(turns) && turns >= minTurns;
 }
 
 export function normalizeMailboxSignedOffer(row) {

@@ -121,11 +121,11 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_BUDGET_SECONDS'), '600', 'give the only currently verified model enough time to search the live signed-offer pool');
-  assert.match(LONG_SESSION_RUNNER, /LONG_SESSION_MAX_LOCK_BLOCKS = 3600n/,
-    'the execution window is derived from the protocol 3600-block SLA and the chain block time');
+  assert.doesNotMatch(LONG_SESSION_RUNNER, /LONG_SESSION_MAX_LOCK_BLOCKS|windowSeconds > maxLockSeconds/,
+    'signed SLA duration must not be constrained by a local 3600-block ceiling');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS > 1024/);
   assert.match(LONG_SESSION_RUNNER, /maxTurns > 1024/);
-  assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
+  assert.match(DIRECT_TESTNET, /requiredOfferDurationSeconds = process\.env\.FLOP_USE_LONG_SESSION === '1' \? LONG_SESSION_TURN_TIMEOUT_SECONDS/);
   assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);
   assert.match(DIRECT_TESTNET, /maxTurns: state.effectiveMaxTurns \?\? LONG_SESSION_MAX_TURNS/);
   assert.match(DIRECT_TESTNET, /agent_voucher_instrument: 'Agent'/);
@@ -133,17 +133,15 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
   const longSession = readFileSync(join(HERE, '..', 'long-session-runner.mjs'), 'utf8');
   assert.match(longSession, /agent_voucher_instrument: 'Agent'/);
   assert.match(longSession, /miner_voucher_instruments_not_included: \['MinerInferenceFee', 'MinerBlockReward'\]/);
-  assert.match(DIRECT_TESTNET, /adapt execution up to the miner's signed turn\/duration limit/);
+  assert.match(DIRECT_TESTNET, /One signed turn is the minimum viable session; use the full signed SLA when available/);
   assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
     'SDK offer filtering must use the same LongSession minimum duration');
   assert.match(DIRECT_TESTNET, /new URL\('\/api\/endpoint-ads', ENDPOINT_DIRECTORY\)/,
     'endpoint directory must be queried even when the primary mailbox is unavailable');
   assert.match(DIRECT_TESTNET, /mergeOfferFeedsWithEndpointAds\(\{ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint \}\)/,
     'fallback FLOPMesh offers must be enriched with catalog escrow and live endpoint data');
-  assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_BLOCKS = 3600n/ ,
-    'LongSession accepts the currently advertised 3600-block signed offer ceiling');
-  assert.match(DIRECT_TESTNET, /offer\.maxDuration <= maxLongSessionDurationBlocks/,
-    'preflight must reject signed offers longer than the 3600-block protocol maximum');
+  assert.doesNotMatch(DIRECT_TESTNET, /LONG_SESSION_MAX_LOCK_BLOCKS|maxLongSessionDurationBlocks/,
+    'preflight must accept any signed duration that covers the requested execution');
   assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY: recoveryRoute \? '1' : '0'/,
     'preflight miner is preferred but other verified miners must remain eligible');
 });

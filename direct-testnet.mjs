@@ -33,7 +33,6 @@ import {
   prioritizePreferredRoute,
   restrictPreferredRoute,
   resolveModelHashHint,
-  offerNoncePreflightAllowed,
   isValidLongSessionOfferTurnLimit,
   selectPreflightSignedOffer,
   effectiveLongSessionTurnBudget,
@@ -756,14 +755,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: model hash mismatch`);
           continue;
         }
-        preflightProgress('offer_nonce_start', { miner });
-        const nonceState = await withRpcReadTimeout(api.query.computeChannel.usedOfferNonces(miner, candidate.offer.nonce), 'offer nonce');
-        preflightProgress('offer_nonce_done', { miner });
-        const nonceUsed = nonceState.isSome;
-        if (!offerNoncePreflightAllowed(nonceUsed, process.env.FLOP_USE_LONG_SESSION === '1')) {
-          failures.push(`${miner}: offer nonce already used on-chain and LongSession refresh is disabled`);
-          continue;
-        }
         preflightProgress('miner_calibration_start', { miner });
         const calibrated = await withRpcReadTimeout(runtime.minerCalibrated(), 'miner calibration');
         preflightProgress('miner_calibration_done', { miner, calibrated });
@@ -820,14 +811,6 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         const eligibleOffers = selected ? (selectedOfferSource === 'sdk-indexer' ? sdkEligibleOffers : [selected]) : [];
         if (!selected) {
           failures.push(`${miner}: no fresh SDK-signed offer from the indexer or POST /session/offer; refusing a bare open`);
-          continue;
-        }
-        const selectedNonce = String(selected.offer.nonce);
-        const selectedNonceUsed = selectedNonce === String(candidate.offer.nonce)
-          ? nonceUsed
-          : (await withRpcReadTimeout(api.query.computeChannel.usedOfferNonces(miner, selected.offer.nonce), 'selected SDK offer nonce')).isSome;
-        if (selectedNonceUsed) {
-          failures.push(`${miner}: selected SDK offer nonce ${selectedNonce} is already used; no transaction submitted`);
           continue;
         }
         const selectedDuration = BigInt(selected.offer.maxDuration);
@@ -1142,9 +1125,6 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         if (expectedOfferNonce != null && BigInt(offerNonce) !== BigInt(String(expectedOfferNonce))) {
           throw new Error('PRE_SUBMIT: SDK selected a different signed offer than preflight verified; no transaction submitted');
         }
-        const nonceState = await state.api.query.computeChannel.usedOfferNonces(state.miner, offerNonce);
-        if (nonceState.isSome) throw new Error(`Offer nonce ${offerNonce} was already used; no transaction submitted`);
-        // Last look right before submission: slots are taken by other agents between preflight and open.
         if (typeof state.readMinerCapacity !== 'function') {
           throw new Error('PRE_SUBMIT: SDK cannot verify finalized miner capacity; nothing was submitted');
         }

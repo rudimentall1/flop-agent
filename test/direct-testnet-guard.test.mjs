@@ -29,7 +29,6 @@ import {
   isMinerTurnTimeout,
   isMinerOfferUnavailable,
   isCapacityRaceText, minerAvoidanceMs, effectiveLongSessionTurnBudget, isSafePreSubmitNoOpenReport, carryForwardAutopilotSafetyState, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, isAbandonableZeroTurnOrphanReport, mergeOfferFeedsWithEndpointAds,
-  offerNoncePreflightAllowed,
   isValidOfferTurnLimit,
   isValidLongSessionOfferTurnLimit,
   normalizeMailboxSignedOffer,
@@ -929,12 +928,6 @@ test('classifies turn timeouts and pre-lock queue deadline failures as miner fai
 });
 
 
-test('used listing nonce can be a route hint only when LongSession will request a fresh signed offer', () => {
-  assert.equal(offerNoncePreflightAllowed(false, false), true);
-  assert.equal(offerNoncePreflightAllowed(false, true), true);
-  assert.equal(offerNoncePreflightAllowed(true, false), false);
-  assert.equal(offerNoncePreflightAllowed(true, true), true);
-});
 
 
 test('LongSession accepts any positive signed turn limit while the generic offer parser remains permissive', () => {

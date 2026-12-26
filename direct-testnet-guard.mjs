@@ -674,9 +674,6 @@ export function minerAvoidanceMs({ output = '', timedOut = false, capacityRace =
   return 0;
 }
 
-export function offerNoncePreflightAllowed(nonceUsed, longSessionEnabled) {
-  return nonceUsed !== true || longSessionEnabled === true;
-}
 
 export function isValidOfferTurnLimit(value) {
   const turns = Number(value);

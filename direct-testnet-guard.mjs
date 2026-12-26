@@ -280,14 +280,11 @@ export function mergeOfferFeedsWithEndpointAds({ mailboxRows = [], fallbackRows 
 
 export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, finalizedBlock, reliabilityByMiner = new Map(), minReliabilityScore = -1, { allowUnknownReliability = false, softReliability = false } = {}) {
   if (!Array.isArray(rows)) return [];
-  const reliabilityFor = miner => reliabilityByMiner instanceof Map ? reliabilityByMiner.get(miner) : reliabilityByMiner?.[miner];
   return rows.filter(row => {
     try {
       const offer = row?.offer;
-      const stats = reliabilityFor(offer?.miner);
-      if (stats && Number(stats.fraudCount ?? stats.fraudUpheld ?? 0) > 0) return false;
       // Reputation scores are not a protocol eligibility rule. Keep unknown/low-history miners eligible.
-      // Explicit upheld fraud/dispute evidence remains a separate safety exclusion above.
+      // Reputation history is not a Testnet route eligibility rule.
       // Directory routing/readiness and cached-capacity flags are advisory and may be stale.
       // Keep protocol-backed constraints here; finalized capacity and live endpoint health
       // are checked against the chain and miner later in the candidate loop.

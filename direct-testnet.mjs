@@ -39,6 +39,7 @@ import {
   selectPreflightSignedOffer,
   effectiveLongSessionTurnBudget,
   isOfferExpiredAtBlock,
+  secondsToBlocksCeil,
 } from './direct-testnet-guard.mjs';
 
 const WALLET_FILE = '/root/.flop/testnet-wallet-sr25519.json';
@@ -663,7 +664,14 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       preflightProgress('route_search_rpc_reconnected', { rpcEndpoint: connection.rpcEndpoint, finalizedBlock: finalizedBlock.toString() });
     }
     preflightProgress('route_candidates_start', { rows: candidateRows.length });
-    const routeCandidates = selectRoutableOffers(candidateRows, model, escrowCap, requiredOfferDurationSeconds, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE, { allowUnknownReliability: true, softReliability: true })
+    const expectedBlockTimeMs = BigInt(api.consts.babe.expectedBlockTime.toString());
+    const requiredOfferDurationBlocks = secondsToBlocksCeil(requiredOfferDurationSeconds, expectedBlockTimeMs);
+    preflightProgress('route_duration_requirement', {
+      seconds: requiredOfferDurationSeconds,
+      blockMs: expectedBlockTimeMs.toString(),
+      blocks: requiredOfferDurationBlocks.toString(),
+    });
+    const routeCandidates = selectRoutableOffers(candidateRows, model, escrowCap, requiredOfferDurationBlocks, finalizedBlock, reliabilityByMiner, MIN_RELIABILITY_SCORE, { allowUnknownReliability: true, softReliability: true })
       .filter(candidate => !avoidMiners.has(candidate.offer.miner))
       .filter(candidate => !isMinerQuarantined(quarantineState, candidate.offer.miner))
       .filter(candidate => !isEndpointQuarantined(quarantineState, candidate.endpoint))

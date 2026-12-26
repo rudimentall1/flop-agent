@@ -221,18 +221,39 @@ export function effectiveOfferEscrow(row) {
   return offerMin > directoryMin ? offerMin : directoryMin;
 }
 
+export function secondsToBlocksCeil(seconds, blockMs) {
+  let durationSeconds;
+  let blockTimeMs;
+  try {
+    durationSeconds = BigInt(String(seconds));
+    blockTimeMs = BigInt(String(blockMs));
+  } catch {
+    throw new Error('duration seconds and block time must be integers');
+  }
+  if (durationSeconds <= 0n || blockTimeMs <= 0n) {
+    throw new Error('duration seconds and block time must be positive');
+  }
+  const durationMs = durationSeconds * 1000n;
+  return (durationMs + blockTimeMs - 1n) / blockTimeMs;
+}
+
 export function mergeMailboxOffersWithEndpointAds(offers, endpointAds, modelSlug, modelHash) {
   if (!Array.isArray(offers) || !Array.isArray(endpointAds)) return [];
   const expectedHash = String(modelHash).toLowerCase();
-  const adsByMiner = new Map(endpointAds
-    .filter(ad => String(ad?.modelHash ?? '').toLowerCase() === expectedHash)
-    .map(ad => [ad.miner, ad]));
+  const adsByMiner = new Map();
+  for (const ad of endpointAds) {
+    if (typeof ad?.miner !== 'string' ||
+        String(ad?.modelHash ?? '').toLowerCase() !== expectedHash ||
+        typeof ad.endpoint !== 'string' || !ad.endpoint.startsWith('https://')) continue;
+    const ads = adsByMiner.get(ad.miner) ?? [];
+    if (!ads.some(existing => existing.endpoint === ad.endpoint)) ads.push(ad);
+    adsByMiner.set(ad.miner, ads);
+  }
   return offers.flatMap(row => {
     const offer = row?.offer;
-    const ad = adsByMiner.get(offer?.miner);
-    if (!offer || String(offer.modelHash ?? '').toLowerCase() !== expectedHash || !ad ||
-        typeof ad.endpoint !== 'string' || !ad.endpoint.startsWith('https://')) return [];
-    return [{
+    if (!offer || String(offer.modelHash ?? '').toLowerCase() !== expectedHash) return [];
+    const ads = adsByMiner.get(offer.miner) ?? [];
+    return ads.map(ad => ({
       ...row,
       endpoint: ad.endpoint,
       model_slug: modelSlug,
@@ -242,7 +263,7 @@ export function mergeMailboxOffersWithEndpointAds(offers, endpointAds, modelSlug
       capacity_free_slots: Number(ad.capacity_free_slots ?? 0),
       minEscrowFlop: ad.minEscrowFlop ?? null,
       recommendedEscrowFlop: ad.recommendedEscrowFlop ?? null,
-    }];
+    }));
   });
 }
 

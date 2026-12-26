@@ -153,6 +153,8 @@ export function scorePoolCandidate({ httpStatus, freeSlots, minEscrow, freeBalan
   const reliabilityPenalty = 0;
   const score = (httpStatus === 200 ? 60 : 0) + Math.min(Math.max(slots, 0), 30) * 1.5 +
     (affordable ? 12 : -100) - statusPenalty - (quarantined ? 1000 : 0);
-  const eligible = httpStatus === 200 && slots > 0 && affordable && !quarantined;
+  // Directory slot counts are cached hints, not authoritative capacity. Keep zero/missing
+  // slot candidates in the verification queue; direct-testnet checks finalized on-chain capacity.
+  const eligible = httpStatus === 200 && affordable && !quarantined;
   return { score: Number(score.toFixed(3)), eligible, affordable, affordabilityKnown, reliabilityKnown, reliability: rel, reliabilityPenalty, statusPenalty };
 }

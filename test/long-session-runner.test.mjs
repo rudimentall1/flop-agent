@@ -109,16 +109,6 @@ test('bare open is accepted only when pinned to the preflight-signed miner, mode
   const accepted = assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
   assert.equal(accepted.escrow, 410000000000000000n);
   assert.equal(accepted.signedMinEscrow, 400000000000000000n);
-  const sixSecondBlockOffer = { ...freshOffer, sla: { max_turns: 3, max_duration: 45n, reattest_every: 1 } };
-  assert.doesNotThrow(() => assertOfferOpenMatchesVerifiedRoute({
-    args: [sixSecondBlockOffer, ...args.slice(1)], state, minChannelPlanck: 1n,
-    maxEscrow: 20000000000000000000n, minTurns: 3, turnTimeoutSeconds: 90, blockMs: 6000n,
-  }), 'three 90-second turns require 45 six-second blocks');
-  assert.throws(() => assertOfferOpenMatchesVerifiedRoute({
-    args: [{ ...sixSecondBlockOffer, sla: { ...sixSecondBlockOffer.sla, max_duration: 44n } }, ...args.slice(1)],
-    state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n,
-    minTurns: 3, turnTimeoutSeconds: 90, blockMs: 6000n,
-  }), /SLA cannot support/);
   assert.throws(() => assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 7), { max_turns: 16, max_duration: 900n, reattest_every: 1 }, ...args.slice(8)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 17 }), /17-turn/);
   assert.equal(assertBareOpenMatchesVerifiedRoute({ args: [...args.slice(0, 7), { max_turns: 13, max_duration: 1160n, reattest_every: 1 }, ...args.slice(8)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 13, turnTimeoutSeconds: 80 }).escrow, 410000000000000000n, 'bare open must use the configured 80-second turn timeout');
   const refreshedBareArgs = [...args.slice(0, 9), 987654321n, args[10]];
@@ -148,6 +138,16 @@ test('accepts a fresh miner-signed offer only when its miner, model and enclave 
   assert.equal(accepted.nonce, '999', 'fresh signed offer nonce may differ from the listing nonce');
   assert.equal(accepted.escrow, 410000000000000000n);
   assert.equal(accepted.signedMinEscrow, 400000000000000000n);
+  const sixSecondBlockOffer = { ...freshOffer, sla: { max_turns: 3, max_duration: 45n, reattest_every: 1 } };
+  assert.doesNotThrow(() => assertOfferOpenMatchesVerifiedRoute({
+    args: [sixSecondBlockOffer, ...args.slice(1)], state, minChannelPlanck: 1n,
+    maxEscrow: 20000000000000000000n, minTurns: 3, turnTimeoutSeconds: 90, blockMs: 6000n,
+  }), 'three 90-second turns require 45 six-second blocks');
+  assert.throws(() => assertOfferOpenMatchesVerifiedRoute({
+    args: [{ ...sixSecondBlockOffer, sla: { ...sixSecondBlockOffer.sla, max_duration: 44n } }, ...args.slice(1)],
+    state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n,
+    minTurns: 3, turnTimeoutSeconds: 90, blockMs: 6000n,
+  }), /SLA cannot support/);
   assert.throws(() => assertOfferOpenMatchesVerifiedRoute({ args: [{ ...freshOffer, sla: { ...freshOffer.sla, max_turns: 16 } }, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 17 }), /17-turn workflow/);
   const adaptiveOffer = { ...freshOffer, sla: { max_turns: 13, max_duration: 1160n, reattest_every: 1 } };
   assert.equal(assertOfferOpenMatchesVerifiedRoute({ args: [adaptiveOffer, ...args.slice(1)], state, minChannelPlanck: 1n, maxEscrow: 20000000000000000000n, minTurns: 13, turnTimeoutSeconds: 80 }).nonce, '999', '13 turns at 80 seconds must fit a 1,160-second signed SLA');

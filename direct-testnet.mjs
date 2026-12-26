@@ -793,7 +793,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           catch (error) { failures.push(`${miner}: SDK POST /session/offer unavailable; trying eligible SDK-indexed signed offers: ${error.message}`); }
           requestedEligibleOffers = requestedOffers.filter(item => {
             const offer = item?.offer;
-            if (!offer || offer.nonce == null || offer.forward === true) return false;
+            if (!offer || offer.forward === true) return false;
             const offerMiner = offer.miner?.toString?.() ?? String(offer.miner ?? '');
             const offerModelHash = (typeof offer.modelHash === 'string' ? offer.modelHash : u8aToHex(offer.modelHash)).toLowerCase();
             return offerMiner === miner && offerModelHash === u8aToHex(identity.modelHash).toLowerCase()
@@ -1119,12 +1119,7 @@ export async function runDirectTestnetCli(args = process.argv.slice(2)) {
         const actualOffer = callArgs[0];
         const offerMiner = actualOffer?.miner?.toString?.();
         if (offerMiner && offerMiner !== state.miner) throw new Error('SDK selected a miner different from the verified endpoint');
-        const offerNonce = actualOffer?.nonce?.toString?.();
-        if (!offerNonce) throw new Error('SDK open call did not expose a miner offer nonce');
-        const expectedOfferNonce = state.selectedOffer?.offer?.nonce;
-        if (expectedOfferNonce != null && BigInt(offerNonce) !== BigInt(String(expectedOfferNonce))) {
-          throw new Error('PRE_SUBMIT: SDK selected a different signed offer than preflight verified; no transaction submitted');
-        }
+        const offerNonce = actualOffer?.nonce?.toString?.() ?? null;
         if (typeof state.readMinerCapacity !== 'function') {
           throw new Error('PRE_SUBMIT: SDK cannot verify finalized miner capacity; nothing was submitted');
         }

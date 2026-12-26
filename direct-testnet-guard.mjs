@@ -524,7 +524,7 @@ export function isVerifiedDispatchFailure(output) {
 
 export function isDefinitelyPreSubmitFailure(output) {
   if (typeof output !== 'string') return false;
-  if (/OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed|dispatchFailed/i.test(output)) return false;
+  if (/DISPATCH_FAILED|ExtrinsicFailed|dispatchFailed/i.test(output)) return false;
   return /PRE_SUBMIT:/i.test(output) || /opening escrow [0-9]+ would pass the lifetime budget/i.test(output);
 }
 

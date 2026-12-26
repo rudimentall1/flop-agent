@@ -742,7 +742,7 @@ export function normalizeMailboxSignedOffer(row) {
     };
     if (!Number.isSafeInteger(offer.precision) || !isValidOfferTurnLimit(offer.maxTurns) ||
         !Number.isSafeInteger(offer.reattestEvery) || offer.reattestEvery < 1 ||
-        offer.minEscrow < 0n || offer.maxDuration <= 0n || offer.expiry <= 0n || offer.nonce < 0n) return null;
+        offer.minEscrow < 0n || offer.maxDuration <= 0n || offer.expiry <= 0n) return null;
     return { offer, minerSignature };
   } catch {
     return null;

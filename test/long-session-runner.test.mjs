@@ -180,7 +180,7 @@ test('reuses the preflight-fetched signed offer only while its identity, expiry,
     maxDuration: 240n, expiry: 1000n, minEscrow: 10n, nonce: 900n } };
   const base = { signedOffer, state, finalizedBlock: 900n, nonceUsed: false, blockMs: 5000n, maxEscrow: 100n, minTurns: 3 };
   assert.equal(prefetchedOfferCanBeReused(base), true);
-  assert.equal(prefetchedOfferCanBeReused({ ...base, nonceUsed: true }), false);
+  assert.equal(prefetchedOfferCanBeReused({ ...base, nonceUsed: true }), true, 'used-nonce metadata no longer vetoes a signed offer');
   assert.equal(prefetchedOfferCanBeReused({ ...base, finalizedBlock: 996n }), false);
   assert.equal(prefetchedOfferCanBeReused({ ...base, maxEscrow: 5n }), false);
   assert.equal(prefetchedOfferCanBeReused({ ...base, signedOffer: { offer: { ...signedOffer.offer, maxTurns: 2 } } }), false);
@@ -323,94 +323,25 @@ test('LongSession does not hang when the preflight RPC has already idle-disconne
   assert.equal(state.api, writeApi);
 });
 
-test('LongSession excludes miner-signed offers whose nonce is already used on-chain', async () => {
+test('LongSession offer selection does not query or filter used offer nonces', async () => {
   const offers = [
     { offer: { nonce: 71n }, minerSignature: new Uint8Array([1]) },
     { offer: { nonce: 72n }, minerSignature: new Uint8Array([2]) },
   ];
-  const checked = [];
   const result = await filterUnusedSignedOffers(offers, {
-    runtime: { offerNonceUsed: async (miner, nonce) => { checked.push([miner, nonce]); return nonce === 71n; } },
+    runtime: { offerNonceUsed: async () => { throw new Error('must not query usedOfferNonces'); } },
     miner: '5Miner',
-    matchesOffer: offer => offer.nonce >= 71n,
+    matchesOffer: () => true,
   });
-  assert.deepEqual(checked, [['5Miner', 71n], ['5Miner', 72n]]);
-  assert.deepEqual(result, [offers[1]]);
+  assert.deepEqual(result, offers);
 });
 
-test('LongSession retries the first turn after a finalized OfferNonceUsed failure only when the channel was never created', async () => {
-  const channelId = `0x${'ab'.repeat(32)}`;
-  const entries = [];
-  let locked = true;
-  const journal = {
-    acquire: async () => { locked = true; },
-    state: () => ({ channels: [], entries }),
-    budgetDebit: () => 0n,
-    release: async () => { locked = false; },
-  };
-  const api = { query: { computeChannel: { channels: async id => { assert.equal(id, channelId); return { isSome: false }; } } } };
+test('LongSession turn wrapper does not retry or gate an OfferNonceUsed response', async () => {
   let attempts = 0;
-  const failedOpenAttempts = [];
-  const result = await turnWithOfferNonceRetry({
-    journal, api, initialEntryHashes: [], maxRetries: 1, failedOpenAttempts,
-    turn: async () => {
-      attempts += 1;
-      if (attempts === 1) {
-        entries.push({ kind: 'open', status: 'failed', channel: channelId, txHash: '0xfailed', reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '1161850947465000000' } });
-        throw new Error('computeChannel.OfferNonceUsed');
-      }
-      return { channelId: '0xsuccessful', receipt: { gN: 123n } };
-    },
-  });
-  assert.equal(attempts, 2);
-  assert.equal(result.result.channelId, '0xsuccessful');
-  assert.equal(result.attempts, 2);
-  assert.deepEqual(failedOpenAttempts, [{ channel_id: channelId, tx_hash: '0xfailed', fee_flop: '1.161850947465', reason: 'computeChannel.OfferNonceUsed' }]);
-  assert.equal(locked, true, 'the LongSession retains the journal lock while retrying the turn');
-});
-
-test('LongSession never retries OfferNonceUsed when the channel exists or finalized failure evidence is absent', async () => {
-  const channelId = `0x${'cd'.repeat(32)}`;
-  const entries = [{ kind: 'open', status: 'failed', channel: channelId, txHash: '0xexisting-failed', reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '1' } }];
-  let attempts = 0;
-  const journal = { acquire: async () => {}, state: () => ({ channels: [], entries }), budgetDebit: () => 0n, release: async () => {} };
   await assert.rejects(() => turnWithOfferNonceRetry({
-    journal, api: { query: { computeChannel: { channels: async () => ({ isSome: true }) } } },
-    initialEntryCount: 0, maxRetries: 1,
     turn: async () => { attempts += 1; throw new Error('OfferNonceUsed'); },
-  }), /DISPATCH_FAILED: OfferNonceUsed but channel .* exists/);
+  }), /OfferNonceUsed/);
   assert.equal(attempts, 1);
-});
-
-
-
-test('first-turn OfferNonceUsed is reconciled before retry and ignores pre-existing journal entries', async () => {
-  const oldChannel = `0x${'11'.repeat(32)}`;
-  const failedChannel = `0x${'ab'.repeat(32)}`;
-  const entries = [{ kind: 'open', status: 'failed', channel: oldChannel, txHash: '0xold', reason: 'OfferNonceUsed', finalizedFee: { dispatchFailed: true, actualFee: '1', retainedDust: '0', blockHash: `0x${'aa'.repeat(32)}`, index: 1 } }];
-  const journal = { acquire: async () => {}, state: () => ({ channels: [], entries }), budgetDebit: () => 0n, release: async () => {} };
-  const api = { query: { computeChannel: { channels: async id => { assert.equal(id, failedChannel); return { isSome: false }; } } } };
-  let attempts = 0;
-  let reconciliations = 0;
-  const result = await turnWithOfferNonceRetry({
-    journal, api, initialEntryHashes: ['0xold'], maxRetries: 1,
-    reconcile: async () => {
-      reconciliations += 1;
-      const entry = entries.find(item => item.channel === failedChannel);
-      entry.finalizedFee = { dispatchFailed: true, actualFee: '464887311545442293', retainedDust: '0', blockHash: `0x${'bb'.repeat(32)}`, index: 239 };
-    },
-    turn: async () => {
-      attempts += 1;
-      if (attempts === 1) {
-        entries.push({ kind: 'open', status: 'failed', channel: failedChannel, txHash: '0xnew', reason: 'computeChannel.OfferNonceUsed' });
-        throw new Error('computeChannel.OfferNonceUsed');
-      }
-      return { channelId: '0xsuccessful', receipt: { gN: 123n } };
-    },
-  });
-  assert.equal(attempts, 2);
-  assert.equal(reconciliations, 1);
-  assert.equal(result.result.channelId, '0xsuccessful');
 });
 
 test('journal accounting separates gross reserved escrow, net budget debit and finalized network fees', () => {
@@ -575,63 +506,14 @@ test('expired orphan channels are not selected for reattachment', () => {
 
 
 
-test('initial LongSession.open retries only after a fresh nonce and conclusive failure evidence', async () => {
-  const makeJournal = () => {
-    const stateData = { channels: [], entries: [] };
-    return { state: () => stateData, acquire: async () => {}, release: async () => {}, budgetDebit: () => 0n, stateData };
-  };
-  const journal = makeJournal();
+test('initial LongSession.open does not retry or gate on offer nonce errors', async () => {
   let opens = 0;
-  let refreshes = 0;
-  const result = await openWithOfferNonceRetry({
-    open: async () => { opens += 1; if (opens === 1) throw new Error('PRE_SUBMIT: miner-signed offer nonce was already used on-chain'); return 'opened'; },
-    refreshOffers: async () => { refreshes += 1; return [{ offer: { nonce: '2' } }]; },
-    journal, api: {}, maxRetries: 3,
-  });
-  assert.equal(result.session, 'opened');
-  assert.equal(result.attempts, 2);
-  assert.equal(refreshes, 1);
-
-  const noOfferJournal = makeJournal();
-  let noOfferOpens = 0;
-  const noOfferRetry = await openWithOfferNonceRetry({
-    open: async () => { noOfferOpens += 1; if (noOfferOpens === 1) throw new Error('runtime has no unconsented open constants to price a bare open'); return 'opened-after-refresh'; },
-    refreshOffers: async () => [], journal: noOfferJournal, api: {}, maxRetries: 2,
-  });
-  assert.equal(noOfferRetry.session, 'opened-after-refresh');
-  assert.equal(noOfferRetry.attempts, 2);
-
-  const dispatchJournal = makeJournal();
-  let dispatchOpens = 0;
-  const dispatchRetry = await openWithOfferNonceRetry({
-    open: async () => {
-      dispatchOpens += 1;
-      if (dispatchOpens === 1) {
-        dispatchJournal.stateData.entries.push({ kind: 'open', status: 'failed', channel: '0x' + 'ab'.repeat(32), txHash: '0x' + 'cd'.repeat(32), reason: 'computeChannel.OfferNonceUsed', finalizedFee: { dispatchFailed: true } });
-        throw new Error('OfferNonceUsed');
-      }
-      return 'opened-after-finalized-failure';
-    },
-    refreshOffers: async () => [{ offer: { nonce: '4' } }],
-    journal: dispatchJournal, api: { query: { computeChannel: { channels: async () => ({ isSome: false }) } } },
-  });
-  assert.equal(dispatchRetry.session, 'opened-after-finalized-failure');
-  assert.equal(dispatchRetry.attempts, 2);
-
-  const noEvidenceJournal = makeJournal();
   await assert.rejects(() => openWithOfferNonceRetry({
-    open: async () => { throw new Error('OfferNonceUsed'); },
-    refreshOffers: async () => [{ offer: { nonce: '3' } }],
-    journal: noEvidenceJournal, api: {},
-  }), /without conclusive pre-submit or finalized failed-open evidence/);
-
-  const noFreshJournal = makeJournal();
-  await assert.rejects(() => openWithOfferNonceRetry({
-    open: async () => { throw new Error('PRE_SUBMIT: miner-signed offer nonce was already used on-chain'); },
-    refreshOffers: async () => [], journal: noFreshJournal, api: {},
-  }), /fresh signed-offer retry limit 3 reached/);
+    open: async () => { opens += 1; throw new Error('OfferNonceUsed'); },
+    refreshOffers: async () => { throw new Error('must not refresh based on nonce'); },
+  }), /OfferNonceUsed/);
+  assert.equal(opens, 1);
 });
-
 
 test('normalizes only the explicit pre-vLLM-lock queue HTTP 500 into a safe pre-serve refusal', async () => {
   const body = JSON.stringify({ error: 'AbortError: Pre-lock queue deadline exceeded before vLLM lock' });

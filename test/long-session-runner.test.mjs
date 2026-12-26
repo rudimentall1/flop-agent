@@ -456,7 +456,7 @@ test('accepts signed SLA durations above 3600 blocks without an arbitrary ceilin
     report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { enclave_matches_v2_proof: true } } };
   const signedOffer = { offer: { miner: minerBytes, modelHash, precision: 16, enclaveKey, maxTurns: 17,
     maxDuration: 7200n, expiry: 5000n, minEscrow: 10n, nonce: 901n } };
-  assert.equal(prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock: 900n, nonceUsed: false,
+  assert.equal(prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock: 900n,
     blockMs: 1000n, minWindowSeconds: 1020, maxEscrow: 100n, minTurns: 17 }), true);
 });
 

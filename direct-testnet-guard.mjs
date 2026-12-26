@@ -673,6 +673,16 @@ export function effectiveLongSessionTurnBudget({ targetTurns, offerMaxTurns, off
   return { maxTurns, durationSeconds, durationMs: durationMs.toString() };
 }
 
+export function isOfferExpiredAtBlock(expiry, currentBlock) {
+  try {
+    const expiresAt = BigInt(String(expiry));
+    const current = BigInt(String(currentBlock));
+    return expiresAt <= current;
+  } catch {
+    return true;
+  }
+}
+
 export function isValidLongSessionOfferTurnLimit(value, minTurns = 3) {
   const turns = Number(value);
   return Number.isSafeInteger(minTurns) && minTurns >= 3 && Number.isSafeInteger(turns) && turns >= minTurns;

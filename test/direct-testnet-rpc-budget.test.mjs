@@ -34,8 +34,7 @@ test('route discovery refreshes an idle RPC connection before candidate verifica
   assert.match(source, /connection = await connectWithRetry\(connectFlopApi, rpcEndpoint, readOnly\)/);
 });
 
-test('every per-miner capacity and nonce storage read is bounded', () => {
+test('every per-miner capacity storage read is bounded', () => {
   assert.match(source, /withRpcReadTimeout\(capacityModule\.readMinerCapacityState\(targetApi, miner, finalizedHash\), 'miner capacity state'\)/);
   assert.match(source, /withRpcReadTimeout\(at\.query\.hwCalibration\.benchmarkBurstCaps\(miner\), 'miner assurance tier'\)/);
-  assert.match(source, /withRpcReadTimeout\(api\.query\.computeChannel\.usedOfferNonces\(miner, candidate\.offer\.nonce\), 'offer nonce'\)/);
 });

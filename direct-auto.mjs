@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, activeAvoidMiners, parseAvoidMiners, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, isAbandonableZeroTurnOrphanReport, isSafePreSubmitNoOpenReport, carryForwardAutopilotSafetyState } from './direct-testnet-guard.mjs';
+import { parseFlopAmount, formatFlopAmount, evaluateDirectAutoRun, directAutoProbeDecision, settledInferenceSpendRaw, effectivePreflightEscrow, calculateAffordablePreflightEscrow, chooseAffordableCandidate, isDefinitelyPreSubmitFailure, isVerifiedDispatchFailure, budgetedOpenFee, canAutoReconcile, parseIgnoredOpenChannels, isRpcUnavailableText, isNodeStale, extractSubmittedMiner, isMinerTurnTimeout, minerAvoidanceMs, isZeroTurnMinerQueueFailure, isCapacityRaceText, isSettledComputeReport, orphanedChannelRoute, isFinalizedFailedOpenEvidence, isKnownOrphanedOpenEvidence, isAbandonableZeroTurnOrphanReport, isSafePreSubmitNoOpenReport, carryForwardAutopilotSafetyState } from './direct-testnet-guard.mjs';
 
 const ROOT = '/opt/flop-agent';
 const REPORT_DIR = path.join(ROOT, 'reports');
@@ -342,10 +342,6 @@ async function main() {
   fs.mkdirSync(REPORT_DIR, { recursive: true, mode: 0o700 });
   const now = Date.now();
   const previous = await autoReconcile(readState(), now);
-  // Miners that rejected an open recently are excluded from route search (read by direct-testnet.mjs).
-  const avoidNow = activeAvoidMiners(previous?.avoidMiners, now);
-  const configuredAvoid = parseAvoidMiners(process.env.FLOP_AVOID_MINERS);
-  process.env.FLOP_AVOID_MINERS = [...new Set([...configuredAvoid, ...Object.keys(avoidNow)])].join(',');
   const probeDecision = directAutoProbeDecision(previous, now);
   if (!probeDecision.run) {
     writeState({

@@ -59,16 +59,16 @@ const MAX_FEE_MULTIPLIER = parseFlopAmount(process.env.FLOP_MAX_FEE_MULTIPLIER ?
 const MIN_RELIABILITY_SCORE = Number(process.env.FLOP_MIN_RELIABILITY_SCORE ?? '0');
 if (!Number.isFinite(MIN_RELIABILITY_SCORE) || MIN_RELIABILITY_SCORE < 0 || MIN_RELIABILITY_SCORE > 1) throw new Error('FLOP_MIN_RELIABILITY_SCORE must be between 0 and 1');
 const MAX_TOKENS = 512;
-const LONG_SESSION_MAX_TURNS = Number(process.env.FLOP_LONG_SESSION_MAX_TURNS ?? '17');
+const LONG_SESSION_MAX_TURNS = Number(process.env.FLOP_LONG_SESSION_MAX_TURNS ?? '1024');
 const LONG_SESSION_MAX_TOKENS = Number(process.env.FLOP_LONG_SESSION_MAX_TOKENS ?? '512');
 const LONG_SESSION_TURN_TIMEOUT_SECONDS = Number(process.env.FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS ?? '90');
 const LONG_SESSION_SETTLEMENT_BUFFER_SECONDS = Number(process.env.FLOP_LONG_SESSION_SETTLEMENT_BUFFER_SECONDS ?? '120');
-if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 || LONG_SESSION_MAX_TURNS > 17 ||
+if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 3 || LONG_SESSION_MAX_TURNS > 1024 ||
     !Number.isSafeInteger(LONG_SESSION_MAX_TOKENS) || LONG_SESSION_MAX_TOKENS < 64 || LONG_SESSION_MAX_TOKENS > 1024 ||
     !Number.isSafeInteger(LONG_SESSION_TURN_TIMEOUT_SECONDS) || LONG_SESSION_TURN_TIMEOUT_SECONDS < 15 || LONG_SESSION_TURN_TIMEOUT_SECONDS > 120 ||
     !Number.isSafeInteger(LONG_SESSION_SETTLEMENT_BUFFER_SECONDS) || LONG_SESSION_SETTLEMENT_BUFFER_SECONDS < 60 ||
-    LONG_SESSION_MAX_TURNS * LONG_SESSION_TURN_TIMEOUT_SECONDS + LONG_SESSION_SETTLEMENT_BUFFER_SECONDS > 2040) {
-  throw new Error('LongSession plan must use 3-17 turns, 64-1024 tokens per turn, 15-120s timeout, and <=2040s total turn budget');
+    false) {
+  throw new Error('LongSession plan must use 3-1024 turns, 64-1024 tokens per turn, and 15-120s per-turn timeout; execution count is derived from the signed SLA');
 }
 const MAX_DURATION_SECONDS = 1200;
 const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
@@ -746,8 +746,8 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         }
         const runtimeOptions = {
           api, signer: pair, miner, model, maxFlop: escrowCap,
-          // LongSession needs enough signed-offer time for the configured 17 × 60-second turn budget.
-          // Keep SDK preflight filtering aligned with the full bounded execution budget.
+          // Require only the minimum viable offer here. The selected signed offer's maxTurns and
+          // maxDuration determine the actual executable turn budget immediately below.
           maxDurationSeconds: requiredOfferDurationSeconds, via: 'offer',
           endpoint, indexerUrl: candidate.indexerUrl ?? offerSource,
         };

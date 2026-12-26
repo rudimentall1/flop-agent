@@ -1135,9 +1135,9 @@ test('a finalized orphaned channel with an unsuccessful turn can be ignored whil
 });
 
 
-test('long-session turn budget adapts to the signed offer instead of requiring 17 turns', () => {
-  const base = { targetTurns: 17, offerMaxTurns: 17, offerMaxDuration: 300n, blockMs: 6000n, turnTimeoutSeconds: 90, minTurns: 3 };
-  assert.deepEqual(effectiveLongSessionTurnBudget(base), { maxTurns: 17, durationSeconds: 1800, requiredDurationSeconds: 1530, settlementBufferSeconds: 120 });
+test('long-session turn budget uses the signed SLA up to the 1024-turn protocol ceiling', () => {
+  const base = { targetTurns: 1024, offerMaxTurns: 1024, offerMaxDuration: 600n, blockMs: 6000n, turnTimeoutSeconds: 90, minTurns: 3 };
+  assert.deepEqual(effectiveLongSessionTurnBudget(base), { maxTurns: 38, durationSeconds: 3600, requiredDurationSeconds: 3420, settlementBufferSeconds: 120 });
   assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 5, offerMaxDuration: 180n }), { maxTurns: 5, durationSeconds: 1080, requiredDurationSeconds: 450, settlementBufferSeconds: 120 });
   assert.deepEqual(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 3, offerMaxDuration: 65n }), { maxTurns: 3, durationSeconds: 390, requiredDurationSeconds: 270, settlementBufferSeconds: 120 });
   assert.equal(effectiveLongSessionTurnBudget({ ...base, offerMaxTurns: 2 }), null);

@@ -549,7 +549,7 @@ export function isSafePreSubmitNoOpenReport(report) {
   if (!report || report.channel_id || (report.channel_ids ?? []).length > 0 ||
       Number(report.escrow_flop ?? 0) !== 0 || (report.turns ?? []).length > 0 ||
       report.settlement_tx || (report.failed_open_attempts ?? []).length > 0) return false;
-  return /runtime has no unconsented open constants to price a bare open|miner-signed offer nonce was already used on-chain|no fresh signed offer|no available signed offer|SDK selected a different signed offer/i.test(String(report.execution_error ?? ''));
+  return /runtime has no unconsented open constants to price a bare open|no fresh signed offer|no available signed offer|SDK selected a different signed offer/i.test(String(report.execution_error ?? ''));
 }
 
 export function isAbandonableZeroTurnOrphanReport(report, state) {

@@ -453,9 +453,9 @@ test('does not impose a subjective reliability floor on autonomous routing', asy
   assert.deepEqual(selected.map(x => x.offer.miner), ['weak', 'strong']);
 });
 
-test('uses signed and endpoint minimum escrow but not an advisory recommendation', async () => {
+test('uses only the signed offer minimum escrow for route eligibility', async () => {
   const { effectiveOfferEscrow, effectivePreflightEscrow } = await import('../direct-testnet-guard.mjs');
-  assert.equal(effectiveOfferEscrow({ offer: { minEscrow: '3000000000000000000' }, minEscrowFlop: '4.5', recommendedEscrowFlop: '5' }), 4_500_000_000_000_000_000n);
+  assert.equal(effectiveOfferEscrow({ offer: { minEscrow: '3000000000000000000' }, minEscrowFlop: '4.5', recommendedEscrowFlop: '5' }), 3_000_000_000_000_000_000n);
   assert.equal(effectivePreflightEscrow({ min_escrow_flop: '3.1', endpoint_min_escrow_flop: '3.2', endpoint_recommended_escrow_flop: '3.5' }), 3_200_000_000_000_000_000n);
 });
 

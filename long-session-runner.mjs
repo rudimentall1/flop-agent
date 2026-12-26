@@ -140,94 +140,12 @@ export function summarizeJournalAccounting(snapshot) {
   };
 }
 
-export async function openWithOfferNonceRetry({ open, refreshOffers, journal, api, initialEntryHashes = [], maxRetries = 3 }) {
-  const knownHashes = new Set(initialEntryHashes.map(value => String(value).toLowerCase()));
-  let retries = 0;
-  while (true) {
-    try {
-      return { session: await open(), attempts: retries + 1 };
-    } catch (error) {
-      const message = String(error?.message ?? error);
-      const preSubmitUsedNonce = /miner-signed offer nonce was already used on-chain/i.test(message);
-      const noSignedOffer = /runtime has no unconsented open constants to price a bare open|no fresh signed offer|no available signed offer/i.test(message);
-      if (!preSubmitUsedNonce && !noSignedOffer && !/OfferNonceUsed/i.test(message)) throw error;
-      const snapshot = await captureLockedJournalSnapshot(journal);
-      const newEntries = snapshot.entries.filter(entry => {
-        const hash = String(entry?.txHash ?? '').toLowerCase();
-        return hash && !knownHashes.has(hash);
-      });
-      const failed = [...newEntries].reverse().find(entry => entry.kind === 'open' && entry.status === 'failed' && /OfferNonceUsed/i.test(String(entry.reason ?? '')));
-      if (failed) {
-        if (!failed.channel || failed.finalizedFee?.dispatchFailed !== true) {
-          throw new Error(`DISPATCH_FAILED: OfferNonceUsed lacks finalized failed-open fee evidence: ${message}`, { cause: error });
-        }
-        const channel = await api.query.computeChannel.channels(failed.channel);
-        if (channel.isSome) throw new Error(`DISPATCH_FAILED: OfferNonceUsed but channel ${failed.channel} exists; refusing duplicate open`, { cause: error });
-        knownHashes.add(String(failed.txHash).toLowerCase());
-      } else {
-        const uncertainOpen = newEntries.some(entry => entry.kind === 'open' && entry.status !== 'failed');
-        if ((!preSubmitUsedNonce && !noSignedOffer) || uncertainOpen) {
-          throw new Error(`DISPATCH_FAILED: OfferNonceUsed without conclusive pre-submit or finalized failed-open evidence: ${message}`, { cause: error });
-        }
-      }
-      if (retries >= maxRetries) throw new Error(`DISPATCH_FAILED: fresh signed-offer retry limit ${maxRetries} reached after ${retries + 1} open attempts`, { cause: error });
-      const freshOffers = await refreshOffers();
-      if (!Array.isArray(freshOffers)) throw new Error('PRE_SUBMIT: signed-offer refresh returned an invalid response', { cause: error });
-      retries += 1;
-    }
-  }
+export async function openWithOfferNonceRetry({ open }) {
+  return { session: await open(), attempts: 1 };
 }
 
-export async function turnWithOfferNonceRetry({ turn, journal, api, reconcile = null, initialEntryHashes = [], maxRetries = 1, failedOpenAttempts = [] }) {
-  const knownHashes = new Set(initialEntryHashes.map(value => String(value).toLowerCase()));
-  for (const attempt of failedOpenAttempts) {
-    if (attempt.tx_hash) knownHashes.add(String(attempt.tx_hash).toLowerCase());
-  }
-  let retries = 0;
-  while (true) {
-    try {
-      const result = await turn();
-      const snapshot = await captureLockedJournalSnapshot(journal);
-      return { result, attempts: retries + 1 };
-    } catch (error) {
-      const message = String(error?.message ?? error);
-      if (!/OfferNonceUsed/i.test(message)) throw error;
-      // The SDK marks a finalized dispatch failure first; fee proof and channel absence are
-      // persisted by its read-only reconciler. Do that before deciding whether another open is safe.
-      if (typeof reconcile === 'function') {
-        try { await reconcile(); }
-        catch (reconcileError) {
-          throw new Error(`DISPATCH_FAILED: OfferNonceUsed could not be reconciled safely: ${reconcileError.message}`, { cause: error });
-        }
-      }
-      const snapshot = await captureLockedJournalSnapshot(journal);
-      const newEntries = snapshot.entries.filter(entry => {
-        const hash = String(entry?.txHash ?? '').toLowerCase();
-        return hash && !knownHashes.has(hash);
-      });
-      const failed = [...newEntries].reverse().find(entry => entry.kind === 'open'
-        && entry.status === 'failed' && /OfferNonceUsed/i.test(String(entry.reason ?? '')));
-      if (!failed?.channel || failed.finalizedFee?.dispatchFailed !== true) {
-        throw new Error(`DISPATCH_FAILED: OfferNonceUsed without finalized failed-open journal evidence: ${message}`, { cause: error });
-      }
-      const channel = await api.query.computeChannel.channels(failed.channel);
-      if (channel.isSome) {
-        throw new Error(`DISPATCH_FAILED: OfferNonceUsed but channel ${failed.channel} exists; manual reconciliation required`, { cause: error });
-      }
-      const failedHash = String(failed.txHash ?? '').toLowerCase();
-      if (failedHash) knownHashes.add(failedHash);
-      failedOpenAttempts.push({
-        channel_id: failed.channel,
-        tx_hash: failed.txHash ?? null,
-        fee_flop: formatFlopAmount(BigInt(failed.finalizedFee.actualFee ?? '0')),
-        reason: String(failed.reason),
-      });
-      if (retries >= maxRetries) {
-        throw new Error(`SAFE_DISPATCH_FAILED: miner offer nonce was consumed again after ${retries + 1} turn attempts; every failed open was finalized and no channel was created`, { cause: error });
-      }
-      retries += 1;
-    }
-  }
+export async function turnWithOfferNonceRetry({ turn }) {
+  return { result: await turn(), attempts: 1 };
 }
 
 export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 1 } = {}) {

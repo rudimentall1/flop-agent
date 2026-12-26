@@ -25,9 +25,9 @@ const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopm
 
 export const LONG_SESSION_WINDOW_SECONDS = 3600;
 export const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
-export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 360; // minimum three-turn workflow at the 120-second turn budget
+export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 270; // minimum three-turn workflow at the configured 90-second turn timeout
 export const LONG_SESSION_TARGET_TURNS = 1024;
-export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 120;
+export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 90;
 
 const LONG_SESSION_PHASES = [
   'Extract the deliverable, success criteria, constraints, assumptions and unresolved questions. Produce a concrete work plan.',
@@ -457,7 +457,7 @@ export function longSessionRequestId(taskHash, runId, step) {
 
 export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 512, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS } = {}) {
   if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > 1024) {
-    throw new Error(`LongSession maxTurns must be between 3 and ${LONG_SESSION_PHASES.length}`);
+    throw new Error('LongSession maxTurns must be between 3 and 1024');
   }
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 64 || maxTokens > 1024) {
     throw new Error('LongSession maxTokens must be between 64 and 1024');

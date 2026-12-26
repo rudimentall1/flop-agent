@@ -973,7 +973,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           max_lock_seconds: effectiveBudget.durationSeconds,
           expiry_block: selected.offer.expiry.toString(),
           nonce: selected.offer.nonce.toString(),
-                    offer_source: selectedOfferSource,
+          offer_source: selectedOfferSource,
           capacity_free_slots: candidate.capacity_free_slots ?? null,
           enclave_matches_v2_proof: true,
         },

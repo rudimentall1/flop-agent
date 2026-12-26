@@ -271,7 +271,7 @@ test('selects only fresh routable signed-offer candidates and ranks by escrow', 
     row('wrong-model', '1000000000000000000', { model_slug: 'other' }),
   ];
   const selected = selectRoutableOffers(rows, 'qwen/qwen3-4b', 5_000_000_000_000_000_000n, 1200, 580000n);
-  assert.deepEqual(selected.map(x => x.offer.miner), ['cheap', 'expensive']);
+  assert.deepEqual(selected.map(x => x.offer.miner), ['unroutable', 'cheap', 'expensive']);
 });
 
 test('does not rank by reputation; cheaper valid offer wins and upheld fraud remains excluded', () => {

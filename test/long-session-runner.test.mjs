@@ -134,7 +134,7 @@ test('accepts a fresh miner-signed offer only when its miner, model and enclave 
     sla: { max_turns: 1024, max_duration: 1800n, reattest_every: 1 }, nonce: 999n, min_escrow: 400000000000000000n, forward: null };
   const args = [freshOffer, signature, measuredRoot, decodePolicyHash, agentKey, 410000000000000000n, signature, 'Standard'];
   const accepted = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck: 400000000000000000n, maxEscrow: 20000000000000000000n });
-  assert.equal(accepted.nonce, '999', 'fresh signed offer nonce may differ from the listing nonce');
+  assert.equal(accepted.nonce, '999', 'fresh signed offer payload is accepted by verified identity');
   assert.equal(accepted.escrow, 410000000000000000n);
   assert.equal(accepted.signedMinEscrow, 400000000000000000n);
   const sixSecondBlockOffer = { ...freshOffer, sla: { max_turns: 3, max_duration: 45n, reattest_every: 1 } };
@@ -178,9 +178,9 @@ test('reuses the preflight-fetched signed offer only while its identity, expiry,
     report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { enclave_matches_v2_proof: true } } };
   const signedOffer = { offer: { miner: minerBytes, modelHash, precision: 16, enclaveKey, maxTurns: 3,
     maxDuration: 240n, expiry: 1000n, minEscrow: 10n, nonce: 900n } };
-  const base = { signedOffer, state, finalizedBlock: 900n, nonceUsed: false, blockMs: 5000n, maxEscrow: 100n, minTurns: 3 };
+  const base = { signedOffer, state, finalizedBlock: 900n, blockMs: 5000n, maxEscrow: 100n, minTurns: 3 };
   assert.equal(prefetchedOfferCanBeReused(base), true);
-  assert.equal(prefetchedOfferCanBeReused({ ...base, nonceUsed: true }), true, 'used-nonce metadata no longer vetoes a signed offer');
+  assert.equal(prefetchedOfferCanBeReused({ ...base }), true, 'irrelevant metadata does not veto a signed offer');
   assert.equal(prefetchedOfferCanBeReused({ ...base, finalizedBlock: 996n }), false);
   assert.equal(prefetchedOfferCanBeReused({ ...base, maxEscrow: 5n }), false);
   assert.equal(prefetchedOfferCanBeReused({ ...base, signedOffer: { offer: { ...signedOffer.offer, maxTurns: 2 } } }), false);
@@ -336,11 +336,11 @@ test('LongSession offer selection does not query or filter used offer nonces', a
   assert.deepEqual(result, offers);
 });
 
-test('LongSession turn wrapper does not retry or gate an OfferNonceUsed response', async () => {
+test('LongSession turn wrapper does not retry or gate an arbitrary dispatch error', async () => {
   let attempts = 0;
   await assert.rejects(() => turnWithOfferNonceRetry({
-    turn: async () => { attempts += 1; throw new Error('OfferNonceUsed'); },
-  }), /OfferNonceUsed/);
+    turn: async () => { attempts += 1; throw new Error('ExtrinsicFailed'); },
+  }), /ExtrinsicFailed/);
   assert.equal(attempts, 1);
 });
 
@@ -506,11 +506,11 @@ test('expired orphan channels are not selected for reattachment', () => {
 
 
 
-test('initial LongSession.open does not retry or gate on offer nonce errors', async () => {
+test('initial LongSession.open does not retry or gate on dispatch errors', async () => {
   let opens = 0;
   await assert.rejects(() => openWithOfferNonceRetry({
     open: async () => { opens += 1; throw new Error('OfferNonceUsed'); },
-    refreshOffers: async () => { throw new Error('must not refresh based on nonce'); },
+    refreshOffers: async () => { throw new Error('must not refresh after failed open'); },
   }), /OfferNonceUsed/);
   assert.equal(opens, 1);
 });

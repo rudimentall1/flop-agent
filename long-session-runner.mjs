@@ -894,7 +894,7 @@ export async function runLongSessionTask({
   longSession = openResult.session;
   } catch (error) {
     await journal.release();
-    const dispatchFailed = /OfferNonceUsed|DISPATCH_FAILED|ExtrinsicFailed/i.test(String(error?.message ?? error));
+    const dispatchFailed = /DISPATCH_FAILED|ExtrinsicFailed/i.test(String(error?.message ?? error));
     throw new Error(`${dispatchFailed ? 'DISPATCH_FAILED' : 'PRE_SUBMIT'}: long-session initialization failed: ${error.message}`, { cause: error });
   }
 

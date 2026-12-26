@@ -125,7 +125,7 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
     'the execution window is derived from the protocol 3600-block SLA and the chain block time');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS > 1024/);
   assert.match(LONG_SESSION_RUNNER, /maxTurns > 1024/);
-  assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
+  assert.match(DIRECT_TESTNET, /requiredOfferDurationSeconds = process\.env\.FLOP_USE_LONG_SESSION === '1' \? LONG_SESSION_TURN_TIMEOUT_SECONDS/);
   assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);
   assert.match(DIRECT_TESTNET, /maxTurns: state.effectiveMaxTurns \?\? LONG_SESSION_MAX_TURNS/);
   assert.match(DIRECT_TESTNET, /agent_voucher_instrument: 'Agent'/);

@@ -184,7 +184,7 @@ export function settlementIsConfirmed(channelState, settlement) {
   }
 }
 
-export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 3, requestedOffers = []) {
+export function selectPreflightSignedOffer(sdkEligibleOffers, mailboxRow, longSessionEnabled, minTurns = 1, requestedOffers = []) {
   // For paid LongSession opens, only a fresh miner-signed POST /session/offer response
   // is accepted. Indexer and mailbox rows are discovery hints, not the open payload.
   if (!longSessionEnabled || !Array.isArray(requestedOffers)) return { selected: null, source: null };

@@ -34,6 +34,7 @@ import {
   isValidLongSessionOfferTurnLimit,
   normalizeMailboxSignedOffer,
   selectPreflightSignedOffer,
+  isOfferExpiredAtBlock,
 } from '../direct-testnet-guard.mjs';
 
 test('finds the latest faucet grant to the wallet in explorer transactions', () => {
@@ -1134,6 +1135,13 @@ test('a finalized orphaned channel with an unsuccessful turn can be ignored whil
   assert.equal(isKnownOrphanedOpenEvidence(state, { ...journal, owner: 'other' }, owner), false);
 });
 
+
+test('offer remains eligible until its signed expiry block is reached', () => {
+  assert.equal(isOfferExpiredAtBlock(101n, 100n), false, 'one remaining signed block is still valid');
+  assert.equal(isOfferExpiredAtBlock(100n, 100n), true, 'offer expires at its signed expiry block');
+  assert.equal(isOfferExpiredAtBlock(99n, 100n), true, 'past-expiry offer is invalid');
+  assert.equal(isOfferExpiredAtBlock('bad', 100n), true, 'malformed expiry fails closed');
+});
 
 test('long-session turn budget follows signed turn and duration maxima without fixed timing deductions', () => {
   const base = { targetTurns: 1024, offerMaxTurns: 1024, offerMaxDuration: 3600n, blockMs: 6000n, minTurns: 3 };

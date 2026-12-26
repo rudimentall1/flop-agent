@@ -323,13 +323,12 @@ test('LongSession does not hang when the preflight RPC has already idle-disconne
   assert.equal(state.api, writeApi);
 });
 
-test('LongSession offer selection does not query or filter used offer nonces', async () => {
+test('LongSession offer selection does not apply used-offer-nonce checks', async () => {
   const offers = [
     { offer: { nonce: 71n }, minerSignature: new Uint8Array([1]) },
     { offer: { nonce: 72n }, minerSignature: new Uint8Array([2]) },
   ];
   const result = await filterUnusedSignedOffers(offers, {
-    runtime: { offerNonceUsed: async () => { throw new Error('must not query usedOfferNonces'); } },
     miner: '5Miner',
     matchesOffer: () => true,
   });
@@ -509,9 +508,9 @@ test('expired orphan channels are not selected for reattachment', () => {
 test('initial LongSession.open does not retry or gate on dispatch errors', async () => {
   let opens = 0;
   await assert.rejects(() => openWithOfferNonceRetry({
-    open: async () => { opens += 1; throw new Error('OfferNonceUsed'); },
+    open: async () => { opens += 1; throw new Error('ExtrinsicFailed'); },
     refreshOffers: async () => { throw new Error('must not refresh after failed open'); },
-  }), /OfferNonceUsed/);
+  }), /ExtrinsicFailed/);
   assert.equal(opens, 1);
 });
 

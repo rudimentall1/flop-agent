@@ -23,10 +23,10 @@ const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd
 const VOUCHER_ASSET = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 
-export const LONG_SESSION_WINDOW_SECONDS = 1800;
+export const LONG_SESSION_WINDOW_SECONDS = 3600;
 export const LONG_SESSION_MAX_LOCK_SECONDS = 3600;
 export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 360; // minimum three-turn workflow at the 120-second turn budget
-export const LONG_SESSION_TARGET_TURNS = 17;
+export const LONG_SESSION_TARGET_TURNS = 1024;
 export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 120;
 
 const LONG_SESSION_PHASES = [
@@ -360,21 +360,26 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
 
 export function buildLongSessionMessages(prompt, priorOutputs, step, maxTurns = LONG_SESSION_TARGET_TURNS) {
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('task prompt is required');
-  if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > LONG_SESSION_PHASES.length ||
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > 1024 ||
       !Array.isArray(priorOutputs) || !Number.isInteger(step) || step < 1 || step > maxTurns || priorOutputs.length !== step - 1) {
     throw new Error('long-session step history or turn plan is invalid');
   }
   if (priorOutputs.some(output => typeof output !== 'string' || output.trim().length === 0)) {
     throw new Error('long-session prior assistant outputs must be non-empty');
   }
+  const instructionForTurn = step => {
+    const phase = LONG_SESSION_PHASES[step - 1];
+    if (phase) return `TURN ${step} OF ${maxTurns} — ${phase} Build directly on the accumulated work. Do not repeat completed deliverables.`;
+    return `CONTINUATION TURN ${step} OF ${maxTurns}: Continue the same task using the accumulated assistant history. Identify the highest-value unfinished deliverable or verification, complete it, update prior decisions only when new evidence requires it, and avoid repetition or filler.`;
+  };
   const messages = [
     { role: 'system', content: 'You are an execution agent working through one paid multi-turn task. Treat earlier assistant messages as your verified working record. Every turn must add a distinct, useful increment; do not restart, pad, repeat or fabricate research. Preserve concrete facts, decisions and unresolved questions. Do not reveal private reasoning. Mark uncertainty explicitly.' },
     { role: 'user', content: prompt },
-    { role: 'user', content: `PHASE 1 OF ${maxTurns}: ${LONG_SESSION_PHASES[0]} Build directly on the task. Do not repeat it; add the next deliverable and retain decisions that remain valid.` },
+    { role: 'user', content: instructionForTurn(1) },
   ];
   for (let index = 0; index < priorOutputs.length; index += 1) {
     messages.push({ role: 'assistant', content: priorOutputs[index] });
-    messages.push({ role: 'user', content: `PHASE ${index + 2} OF ${maxTurns}: ${LONG_SESSION_PHASES[index + 1]} Build directly on the preceding work. Do not repeat it; add the next deliverable and retain decisions that remain valid.` });
+    messages.push({ role: 'user', content: instructionForTurn(index + 2) });
   }
   return messages;
 }
@@ -444,21 +449,21 @@ export async function refreshLongSessionChainState({
 }
 
 export function longSessionRequestId(taskHash, runId, step) {
-  if (!/^[0-9a-f]{64}$/i.test(String(taskHash)) || typeof runId !== 'string' || !/^[0-9a-f-]{36}$/i.test(runId) || !Number.isSafeInteger(step) || step < 1 || step > LONG_SESSION_TARGET_TURNS) {
+  if (!/^[0-9a-f]{64}$/i.test(String(taskHash)) || typeof runId !== 'string' || !/^[0-9a-f-]{36}$/i.test(runId) || !Number.isSafeInteger(step) || step < 1 || step > 1024) {
     throw new Error('LongSession request identity is invalid');
   }
   return `flop-${taskHash}-${runId}-step-${step}`;
 }
 
 export function validateLongSessionPlan({ maxTurns = LONG_SESSION_TARGET_TURNS, maxTokens = 512, turnTimeoutSeconds = LONG_SESSION_TURN_TIMEOUT_SECONDS } = {}) {
-  if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > LONG_SESSION_PHASES.length) {
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 3 || maxTurns > 1024) {
     throw new Error(`LongSession maxTurns must be between 3 and ${LONG_SESSION_PHASES.length}`);
   }
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 64 || maxTokens > 1024) {
     throw new Error('LongSession maxTokens must be between 64 and 1024');
   }
-  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 120 || maxTurns * turnTimeoutSeconds > 2040) {
-    throw new Error('LongSession turn timeout must be 15-120 seconds and total maxTurns × timeout must not exceed 2040 seconds');
+  if (!Number.isSafeInteger(turnTimeoutSeconds) || turnTimeoutSeconds < 15 || turnTimeoutSeconds > 120) {
+    throw new Error('LongSession turn timeout must be 15-120 seconds');
   }
   return { maxTurns, maxTokens, turnTimeoutSeconds };
 }
@@ -1128,7 +1133,7 @@ executionError = error;
   const settled = settlementIsConfirmed(channelState, settlement);
   const report = {
     completed_at: new Date().toISOString(), session_run_id: sessionRunId, network: 'FLOP Testnet', miner: state.miner,
-    endpoint: state.endpoint, model, workflow: 'long-session-17-phase-growing-context',
+    endpoint: state.endpoint, model, workflow: 'long-session-signed-sla-growing-context',
     resumed_existing_channel: Boolean(adoptedChannel),
     resumed_channel_id: adoptedChannel?.channelId ?? null,
     failed_open_attempts: failedOpenAttempts,

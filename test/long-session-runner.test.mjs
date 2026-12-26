@@ -161,7 +161,8 @@ test('fresh offers are selected by verified identity and turn limit, not the pre
     identity: { modelHash, measuredRoot: bytes(2), decodePolicyHash: bytes(3), precision: 16 }, selectedOffer: { offer: { enclaveKey } }, report: { endpoint_proof_v2: 'VERIFIED', live_session_offer_probe: 'HTTP 200', selected_offer: { enclave_matches_v2_proof: true } } };
   const fresh = { miner: minerBytes, nonce: 999n, modelHash, precision: 16, enclaveKey, maxTurns: 3 };
   assert.equal(matchesVerifiedOfferIdentity(fresh, state), true);
-  assert.equal(matchesVerifiedOfferIdentity({ ...fresh, nonce: 1000n, maxTurns: 2 }, state), false);
+  assert.equal(matchesVerifiedOfferIdentity({ ...fresh, nonce: 1000n, maxTurns: 2 }, state), true);
+  assert.equal(matchesVerifiedOfferIdentity({ ...fresh, nonce: 1000n, maxTurns: 2 }, state, { minTurns: 3 }), false);
   assert.equal(matchesVerifiedOfferIdentity({ ...fresh, modelHash: bytes(20) }, state), false);
   assert.equal(matchesVerifiedOfferIdentity({ ...fresh, enclaveKey: bytes(30) }, state), false);
   assert.equal(matchesVerifiedOfferIdentity({ ...fresh, miner: bytes(40) }, state), false);

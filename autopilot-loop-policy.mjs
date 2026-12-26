@@ -1,7 +1,7 @@
 const SUCCESS_DELAY_MS = 2_000;
 const CLEAN_RETRY_MS = 15_000;
 const UNKNOWN_RETRY_MS = 30_000;
-const RECONCILE_RETRY_MS = 5 * 60_000;
+const RECONCILE_RETRY_MS = CLEAN_RETRY_MS;
 
 export function nextAutopilotDelayMs(state, now = Date.now()) {
   const status = String(state?.status ?? '').toLowerCase();

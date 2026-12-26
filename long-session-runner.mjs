@@ -123,15 +123,8 @@ function asHex(value) {
   return '';
 }
 
-export async function filterUnusedSignedOffers(offers, { runtime, miner, matchesOffer = () => true }) {
-  const candidates = Array.isArray(offers) ? offers.filter(item => item?.offer && matchesOffer(item.offer)) : [];
-  const unused = [];
-  for (const item of candidates) {
-    if (item.offer.nonce === undefined || item.offer.nonce === null) continue;
-    const used = await runtime.offerNonceUsed(miner, BigInt(String(item.offer.nonce)));
-    if (!used) unused.push(item);
-  }
-  return unused;
+export async function filterUnusedSignedOffers(offers, { matchesOffer = () => true } = {}) {
+  return Array.isArray(offers) ? offers.filter(item => item?.offer && matchesOffer(item.offer)) : [];
 }
 
 export function summarizeJournalAccounting(snapshot) {
@@ -260,9 +253,9 @@ export function matchesVerifiedOfferIdentity(offer, state, { minTurns = 1 } = {}
     && !offer.forward;
 }
 
-export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, nonceUsed, blockMs, minWindowSeconds = null, maxEscrow, minTurns = 1 }) {
+export function prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock, blockMs, minWindowSeconds = null, maxEscrow, minTurns = 1 }) {
   const offer = signedOffer?.offer;
-  if (!matchesVerifiedOfferIdentity(offer, state, { minTurns }) || nonceUsed === true) return false;
+  if (!matchesVerifiedOfferIdentity(offer, state, { minTurns })) return false;
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) return false;
   const requiredWindowSeconds = minWindowSeconds ?? minTurns * LONG_SESSION_TURN_TIMEOUT_SECONDS;
   const minWindowBlocks = (BigInt(requiredWindowSeconds) * 1000n + blockMs - 1n) / blockMs;
@@ -296,7 +289,6 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
     throw new Error('offer open lacks a verified endpoint proof and live signed-offer probe');
   }
   const nonce = String(offer.nonce ?? '');
-  if (!/^\d+$/.test(nonce)) throw new Error('miner-signed offer nonce is invalid');
   const sla = offer.sla ?? {};
   if (typeof blockMs !== 'bigint' || blockMs <= 0n) throw new Error('chain block time is invalid');
   const requiredWindowBlocks = (BigInt(minTurns * turnTimeoutSeconds) * 1000n + blockMs - 1n) / blockMs;
@@ -352,7 +344,6 @@ export function assertBareOpenMatchesVerifiedRoute({ args, state, minChannelPlan
   if (!Number.isSafeInteger(maxTurns) || maxTurns < minTurns || maxTurns > 1024 || maxDuration < requiredWindowBlocks || reattestEvery !== 1) throw new Error(`bare open SLA does not match the verified ${minTurns}-turn/${requiredWindowBlocks}-block minimum offer window`);
   const escrow = BigInt(String(escrowRaw));
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('bare open escrow is outside the verified cap');
-  if (!/^\d+$/.test(String(nonce))) throw new Error('bare open channel nonce is invalid');
   return { escrow, nonce: String(nonce), enclaveKey: asHex(enclaveKey), signedMinEscrow: BigInt(String(offer.minEscrow ?? offer.min_escrow ?? state.signedMinEscrow ?? 0)) };
 }
 
@@ -831,9 +822,8 @@ export async function runLongSessionTask({
     indexerUrl: state.indexerUrl, turnTimeoutSeconds, walletEvidence: true, fetchImpl: trackedFetch,
   };
   const runtime = await computeChannel.createLongSessionRuntime(runtimeConfig);
-  const preflightOfferNonce = String(state.report?.selected_offer?.nonce ?? '');
   const preflightOfferTurns = Number(state.report?.selected_offer?.max_turns ?? 0);
-  if (!/^\d+$/.test(preflightOfferNonce) || !Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < maxTurns) {
+  if (!Number.isSafeInteger(preflightOfferTurns) || preflightOfferTurns < maxTurns) {
     throw new Error(`preflight-verified route does not support the required ${maxTurns}-turn workflow`);
   }
   const blockMs = BigInt(api.consts.babe.expectedBlockTime.toString());
@@ -851,7 +841,7 @@ export async function runLongSessionTask({
     const seen = new Set();
     return filtered.filter(item => {
       const offer = item.offer ?? item;
-      const key = `${String(offer.miner ?? state.miner).toLowerCase()}:${String(offer.nonce ?? '')}`;
+      const key = `${String(offer.miner ?? state.miner).toLowerCase()}:${String(offer.modelHash ?? offer.model_hash ?? '')}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -916,8 +906,6 @@ export async function runLongSessionTask({
     if (method === 'openChannelWithOffer' || method === 'openChannelWithProfiledOffer') {
       const verified = assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPlanck, maxEscrow: ask.escrow, minTurns: maxTurns, turnTimeoutSeconds, blockMs: BigInt(api.consts.babe.expectedBlockTime.toString()) });
       signedMinEscrowForGuard = verified.signedMinEscrow;
-      const used = await api.query.computeChannel.usedOfferNonces(state.miner, verified.nonce);
-      if (used.isSome) throw new Error('miner-signed offer nonce was already used on-chain');
       const capacity = await state.readMinerCapacity(api, state.miner);
       const capacityCheck = assessMinerCapacity(capacity);
       if (!capacityCheck.eligible) throw new Error(`long-session miner no longer has verified capacity: ${capacityCheck.reason}`);

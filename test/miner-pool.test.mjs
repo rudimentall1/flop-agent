@@ -30,6 +30,10 @@ test('pool score ignores subjective reliability and respects actual affordabilit
   assert.equal(unknown.eligible, true);
   assert.equal(unknown.reliabilityKnown, false);
   assert.equal(unknown.score, known.score);
+  const staleZeroSlots = scorePoolCandidate({ httpStatus: 200, freeSlots: 0, minEscrow: 0.5, freeBalance: 2, reserve: 0 });
+  assert.equal(staleZeroSlots.eligible, true, 'cached directory slots must not veto a route before finalized on-chain capacity is checked');
+  const missingSlots = scorePoolCandidate({ httpStatus: 200, minEscrow: 0.5, freeBalance: 2, reserve: 0 });
+  assert.equal(missingSlots.eligible, true, 'missing cached slot data must not veto a route');
   assert.equal(scorePoolCandidate({ httpStatus: 200, freeSlots: 8, minEscrow: 2.01, freeBalance: 2, reserve: 0 }).eligible, false);
   assert.equal(scorePoolCandidate({ httpStatus: 503, freeSlots: 8, minEscrow: 0.5, freeBalance: 5, reserve: 3 }).eligible, false);
 });

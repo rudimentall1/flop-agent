@@ -284,10 +284,12 @@ export function selectRoutableOffers(rows, modelSlug, maxEscrow, minDuration, fi
       if (stats && Number(stats.fraudCount ?? stats.fraudUpheld ?? 0) > 0) return false;
       // Reputation scores are not a protocol eligibility rule. Keep unknown/low-history miners eligible.
       // Explicit upheld fraud/dispute evidence remains a separate safety exclusion above.
-      return row.routable === true && row.capacity_fits === true &&
-        typeof row.endpoint === 'string' && row.endpoint.startsWith('https://') &&
+      // Directory routing/readiness and cached-capacity flags are advisory and may be stale.
+      // Keep protocol-backed constraints here; finalized capacity and live endpoint health
+      // are checked against the chain and miner later in the candidate loop.
+      return typeof row.endpoint === 'string' && row.endpoint.startsWith('https://') &&
         row.model_slug === modelSlug &&
-        effectiveOfferEscrow(row) <= maxEscrow &&
+        BigInt(offer.minEscrow) <= maxEscrow &&
         BigInt(offer.maxDuration) >= BigInt(minDuration) &&
         BigInt(offer.expiry) > finalizedBlock;
     } catch {

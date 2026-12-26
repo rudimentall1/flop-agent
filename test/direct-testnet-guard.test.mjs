@@ -1054,7 +1054,9 @@ test('fully_reserved finalized miner capacity is classified as a retryable capac
   assert.equal(isCapacityRaceText('miner: fully_reserved; cap=148398 free=0'), true);
 });
 
-test('LongSession offer selection enforces the requested turn budget, not merely three turns', () => {
+test('LongSession accepts a one-turn signed offer and enforces only the requested turn budget', () => {
+  assert.equal(isValidLongSessionOfferTurnLimit(1), true);
+  assert.equal(isValidLongSessionOfferTurnLimit(1, 1), true);
   assert.equal(isValidLongSessionOfferTurnLimit(16, 17), false);
   assert.equal(isValidLongSessionOfferTurnLimit(17, 17), true);
   assert.equal(isValidLongSessionOfferTurnLimit(1024, 17), true);
@@ -1262,4 +1264,11 @@ test('route discovery ignores stale directory routing and cached-capacity flags'
   const row = { offer: { miner: 'directory-stale', minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, endpoint: 'https://directory-stale.example', model_slug: 'qwen/qwen3-14b', routable: false, capacity_fits: false, capacity_free_slots: 0 };
   const selected = selectRoutableOffers([row], 'qwen/qwen3-14b', 1000n, 1200, 580000n);
   assert.deepEqual(selected.map(item => item.offer.miner), ['directory-stale']);
+});
+
+
+test('LongSession signed duration has no arbitrary 3600-block ceiling', () => {
+  const { maxTurns, durationSeconds } = effectiveLongSessionTurnBudget({ targetTurns: 1024, offerMaxTurns: 1024, offerMaxDuration: 7200n, blockMs: 6000n, minTurns: 1 });
+  assert.equal(maxTurns, 1024);
+  assert.equal(durationSeconds, 43200);
 });

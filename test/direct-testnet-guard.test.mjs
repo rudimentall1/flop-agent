@@ -273,7 +273,7 @@ test('selects only fresh routable signed-offer candidates and ranks by escrow', 
   assert.deepEqual(selected.map(x => x.offer.miner), ['unroutable', 'cheap', 'expensive']);
 });
 
-test('does not rank by reputation; cheaper valid offer wins and upheld fraud remains excluded', () => {
+test('does not rank by reputation or exclude offers based on fraud history', () => {
   const row = (miner, minEscrow) => ({
     offer: { miner, minEscrow, maxDuration: '1200', expiry: '600001', maxTurns: 1024 },
     endpoint: `https://${miner}.example`, model_slug: 'qwen/qwen3-4b',
@@ -286,7 +286,7 @@ test('does not rank by reputation; cheaper valid offer wins and upheld fraud rem
     ['fraud', { settledCount: 100, timeoutCount: 0, fraudCount: 1 }],
   ]);
   const selected = selectRoutableOffers(rows, 'qwen/qwen3-4b', 5_000_000_000_000_000_000n, 1200, 580000n, reliability);
-  assert.deepEqual(selected.map(x => x.offer.miner), ['cheap-but-unreliable', 'reliable']);
+  assert.deepEqual(selected.map(x => x.offer.miner), ['cheap-but-unreliable', 'fraud', 'reliable']);
 });
 
 test('requires exact explicit escrow confirmation', () => {
@@ -1197,14 +1197,14 @@ test('manual reconciliation state reaches the runner journal reconciliation path
 });
 
 
-test('an open dispute alone does not disqualify a miner; upheld fraud still does', () => {
+test('open disputes and fraud history do not disqualify a miner', () => {
   const row = miner => ({ offer: { miner, minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, endpoint: 'https://miner.example', model_slug: 'qwen/qwen3-4b', routable: true, capacity_fits: true, capacity_free_slots: 1 });
   const rows = [row('open-dispute'), row('upheld-fraud')];
   const reliability = new Map([
     ['open-dispute', { settledCount: 10, disputeCount: 1, fraudCount: 0 }],
     ['upheld-fraud', { settledCount: 10, disputeCount: 0, fraudCount: 1 }],
   ]);
-  assert.deepEqual(selectRoutableOffers(rows, 'qwen/qwen3-4b', 1000n, 1200, 580000n, reliability).map(item => item.offer.miner), ['open-dispute']);
+  assert.deepEqual(selectRoutableOffers(rows, 'qwen/qwen3-4b', 1000n, 1200, 580000n, reliability).map(item => item.offer.miner), ['open-dispute', 'upheld-fraud']);
 });
 
 test('signed offer duration seconds are converted to finalized-chain blocks using ceiling', () => {

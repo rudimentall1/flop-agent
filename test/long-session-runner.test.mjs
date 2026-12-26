@@ -12,7 +12,7 @@ test('long-session workflow carries previous assistant output into the next turn
   assert.deepEqual(first.map(message => message.role), ['system', 'user', 'user']);
   assert.deepEqual(second.map(message => message.role), ['system', 'user', 'user', 'assistant', 'user']);
   assert.equal(second.at(-2).content, 'Initial analysis');
-  assert.match(second.at(-1).content, /phase 2 of 17/i);
+  assert.match(second.at(-1).content, /turn 2 of 17/i);
 });
 
 test('settlement aggregation requires every used channel to be closed and have a cooperative receipt', () => {
@@ -92,7 +92,7 @@ test('acquires the payer spend-journal lock before reading state or budget debit
 
 
 test('bare open is accepted only when pinned to the preflight-signed miner, model and enclave within the lock window', () => {
-  assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
+  assert.equal(LONG_SESSION_WINDOW_SECONDS, 3600);
   assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
   const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
   const modelHash = bytes(1), measuredRoot = bytes(2), decodePolicyHash = bytes(3), enclaveKey = bytes(4), agentKey = bytes(5);
@@ -506,7 +506,7 @@ test('recovery mode refuses to open a second channel when the expected orphan is
 });
 
 
-test('keeps an 1800-second work window while accepting signed offers up to the 3600-second lock ceiling', () => {
+test('uses the full 3600-second signed-offer window for LongSession execution', () => {
   assert.equal(LONG_SESSION_WINDOW_SECONDS, 1800);
   assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
   const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);

@@ -799,7 +799,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
             });
             requestedOffers = await longSessionRuntime.requestOffer();
           }
-          catch (error) { failures.push(`${miner}: SDK POST /session/offer failed: ${error.message}`); continue; }
+          catch (error) { failures.push(`${miner}: SDK POST /session/offer unavailable; trying eligible SDK-indexed signed offers: ${error.message}`); }
           requestedEligibleOffers = requestedOffers.filter(item => {
             const offer = item?.offer;
             if (!offer || offer.nonce == null || offer.forward === true) return false;

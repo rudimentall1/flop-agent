@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_SECONDS, LONG_SESSION_WINDOW_SECONDS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, openWithOfferNonceRetry, summarizeJournalAccounting, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError, createPreLockQueueAwareFetch, withPreLockQueueRetries, isPreLockQueueRefusal } from '../long-session-runner.mjs';
+import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_MAX_LOCK_BLOCKS, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, openWithOfferNonceRetry, summarizeJournalAccounting, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError, createPreLockQueueAwareFetch, withPreLockQueueRetries, isPreLockQueueRefusal } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
 test('long-session workflow carries previous assistant output into the next turn', () => {
@@ -92,8 +92,8 @@ test('acquires the payer spend-journal lock before reading state or budget debit
 
 
 test('bare open is accepted only when pinned to the preflight-signed miner, model and enclave within the lock window', () => {
-  assert.equal(LONG_SESSION_WINDOW_SECONDS, 3600);
-  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
+  assert.equal(LONG_SESSION_MAX_LOCK_BLOCKS, 3600n);
+  
   const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
   const modelHash = bytes(1), measuredRoot = bytes(2), decodePolicyHash = bytes(3), enclaveKey = bytes(4), agentKey = bytes(5);
   const miner = '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC';
@@ -215,8 +215,8 @@ test('multi-turn workflow rejects missing or empty prior assistant results inste
 test('LongSession accepts the protocol turn ceiling; the signed SLA determines the executable count', () => {
   assert.equal(LONG_SESSION_TARGET_TURNS, 1024);
   assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 90);
-  assert.equal(LONG_SESSION_WINDOW_SECONDS, 3600);
-  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
+  assert.equal(LONG_SESSION_MAX_LOCK_BLOCKS, 3600n);
+  
   assert.deepEqual(validateLongSessionPlan(), { maxTurns: 1024, maxTokens: 512, turnTimeoutSeconds: 90 });
   assert.equal(validateLongSessionPlan({ maxTurns: 1024, turnTimeoutSeconds: 120 }).maxTurns, 1024);
   assert.throws(() => validateLongSessionPlan({ maxTurns: 1025 }), /between 3 and 1024/);
@@ -506,9 +506,9 @@ test('recovery mode refuses to open a second channel when the expected orphan is
 });
 
 
-test('uses the full 3600-second signed-offer window for LongSession execution', () => {
-  assert.equal(LONG_SESSION_WINDOW_SECONDS, 3600);
-  assert.equal(LONG_SESSION_MAX_LOCK_SECONDS, 3600);
+test('uses the protocol 3600-block SLA ceiling and converts it using chain block time', () => {
+  assert.equal(LONG_SESSION_MAX_LOCK_BLOCKS, 3600n);
+  
   const bytes = seed => Uint8Array.from({ length: 32 }, (_, i) => (seed + i) & 255);
   const minerBytes = bytes(6), modelHash = bytes(1), enclaveKey = bytes(4);
   const state = { miner: '5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC', pair: { publicKey: minerBytes },
@@ -518,7 +518,7 @@ test('uses the full 3600-second signed-offer window for LongSession execution', 
   const signedOffer = { offer: { miner: minerBytes, modelHash, precision: 16, enclaveKey, maxTurns: 17,
     maxDuration: 3600n, expiry: 5000n, minEscrow: 10n, nonce: 901n } };
   assert.equal(prefetchedOfferCanBeReused({ signedOffer, state, finalizedBlock: 900n, nonceUsed: false,
-    blockMs: 1000n, minWindowSeconds: 1020, maxLockSeconds: LONG_SESSION_MAX_LOCK_SECONDS, maxEscrow: 100n, minTurns: 17 }), true);
+    blockMs: 1000n, minWindowSeconds: 1020, maxLockBlocks: LONG_SESSION_MAX_LOCK_BLOCKS, maxEscrow: 100n, minTurns: 17 }), true);
 });
 
 

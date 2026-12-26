@@ -592,7 +592,7 @@ export function isFinalizedFailedOpenEvidence(state, journal, owner = '5CwFhhZoS
   if (!state || state.status !== 'manual_reconcile_required' || !journal || journal.owner !== owner) return false;
   if (journal.genesis !== '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800') return false;
   const detail = String(state.detail ?? '');
-  if (!/OfferNonceUsed/i.test(detail) || !/\"turns\"\s*:\s*0/.test(detail) || !/\"voucher_delta_flop\"\s*:\s*\"0\"/.test(detail)) return false;
+  if (!/\"turns\"\s*:\s*0/.test(detail) || !/\"voucher_delta_flop\"\s*:\s*\"0\"/.test(detail)) return false;
   const ids = new Set([...detail.matchAll(/0x[0-9a-fA-F]{64}/g)].map(match => match[0].toLowerCase()));
   const miner = String(state.submittedMiner ?? state.miner ?? '');
   if (!miner) return false;

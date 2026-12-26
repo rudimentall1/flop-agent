@@ -797,11 +797,11 @@ test('counts actual miner-paid compute, not the full escrow, against the daily s
   assert.equal(settledInferenceSpendRaw({ ...report, settlement: { ...report.settlement, cooperative: false } }), 0n);
 });
 
-test('only treats a reconciled nonce collision as a safe dispatch failure', async () => {
+test('only treats an explicitly reconciled dispatch failure as safe', async () => {
   const { isVerifiedDispatchFailure } = await import('../direct-testnet-guard.mjs');
   assert.equal(isVerifiedDispatchFailure('SAFE_DISPATCH_FAILED: every failed open was finalized and no channel was created'), true);
-  assert.equal(isVerifiedDispatchFailure('DISPATCH_FAILED: OfferNonceUsed without finalized evidence'), false);
-  assert.equal(isVerifiedDispatchFailure('OfferNonceUsed'), false);
+  assert.equal(isVerifiedDispatchFailure('DISPATCH_FAILED: dispatch failure without finalized evidence'), false);
+  assert.equal(isVerifiedDispatchFailure('dispatch failure'), false);
 });
 
 test('only treats an explicit pre-submit marker as a safe retry after a CLI failure', async () => {

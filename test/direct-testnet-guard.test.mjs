@@ -1256,3 +1256,10 @@ test('mailbox pagination continues beyond the first 1000 offers', async () => {
   assert.equal(rows.length, 1100);
   assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
 });
+
+
+test('route discovery ignores stale directory routing and cached-capacity flags', () => {
+  const row = { offer: { miner: 'directory-stale', minEscrow: '100', maxDuration: '1200', expiry: '600001', maxTurns: 3 }, endpoint: 'https://directory-stale.example', model_slug: 'qwen/qwen3-14b', routable: false, capacity_fits: false, capacity_free_slots: 0 };
+  const selected = selectRoutableOffers([row], 'qwen/qwen3-14b', 1000n, 1200, 580000n);
+  assert.deepEqual(selected.map(item => item.offer.miner), ['directory-stale']);
+});

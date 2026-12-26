@@ -140,11 +140,10 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
     'endpoint directory must be queried even when the primary mailbox is unavailable');
   assert.match(DIRECT_TESTNET, /mergeOfferFeedsWithEndpointAds\(\{ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint \}\)/,
     'fallback FLOPMesh offers must be enriched with catalog escrow and live endpoint data');
-  assert.match(LONG_SESSION_RUNNER, /LONG_SESSION_WINDOW_SECONDS = 3600/);
   assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_BLOCKS = 3600n/ ,
     'LongSession accepts the currently advertised 3600-block signed offer ceiling');
   assert.match(DIRECT_TESTNET, /offer\.maxDuration <= maxLongSessionDurationBlocks/,
-    'preflight must reject signed offers longer than the 3600-second maximum lock');
+    'preflight must reject signed offers longer than the 3600-block protocol maximum');
   assert.match(DIRECT_AUTO, /FLOP_PREFERRED_MINER_ONLY: recoveryRoute \? '1' : '0'/,
     'preflight miner is preferred but other verified miners must remain eligible');
 });

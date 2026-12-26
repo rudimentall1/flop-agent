@@ -609,7 +609,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     let discoveryStatus = `primary mailbox: ${mailboxStatus}; endpoint directory: ${endpointDirectoryStatus}`;
     if (candidateRows.length > 0) {
       // Keep fallback offers in the same verification queue: primary offers may all fail
-      // later live checks (capacity, nonce, calibration, endpoint proof or fresh SDK signature).
+      // later live checks (capacity, calibration, endpoint proof or fresh SDK signature).
       try {
         const fallbackRows = await fetchFlopMeshOffers(model, finalizedBlock + 1n);
         const fallbackMerge = mergeOfferFeedsWithEndpointAds({ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint });
@@ -855,7 +855,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           failures.push(`${miner}: endpoint proof not ready or identity mismatch`);
           continue;
         }
-        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, nonceUsed };
+        selectedRoute = { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl: activeIndexerUrl, minerCapacity: capacity, liveOfferProbe, };
         break;
       } catch (error) {
         const detail = String(error?.message ?? error);
@@ -881,7 +881,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       throw new Error(`No verified direct Testnet route found after checking ${seenRoutes.size} miner/endpoint routes. ${failures.slice(0, 5).join(' | ')}; ${discoveryStatus}`);
     }
 
-    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl, minerCapacity, nonceUsed } = selectedRoute;
+    const { runtime, identity, calibrated, eligibleOffers, selected, selectedOfferSource, proven, miner, endpoint, candidate, escrowFloor, effectiveMaxTurns, effectiveBudget, blockMs, indexerUrl, minerCapacity, } = selectedRoute;
     const quoteKey = SessionKey.fromSeed(randomAsU8a(32));
     const accepted = {
       agent: pair.address,
@@ -973,9 +973,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
           max_lock_seconds: effectiveBudget.durationSeconds,
           expiry_block: selected.offer.expiry.toString(),
           nonce: selected.offer.nonce.toString(),
-          nonce_used_at_preflight: nonceUsed,
-          fresh_offer_required: nonceUsed || selectedOfferSource === 'mailbox-refresh-hint',
-          offer_source: selectedOfferSource,
+                    offer_source: selectedOfferSource,
           capacity_free_slots: candidate.capacity_free_slots ?? null,
           enclave_matches_v2_proof: true,
         },

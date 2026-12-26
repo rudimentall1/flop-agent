@@ -121,7 +121,8 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
   assert.equal(envValue(route, 'FLOP_AUTO_MODELS'), 'qwen/qwen3-14b');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_MAX_CANDIDATES'), '500');
   assert.equal(envValue(feeWindow, 'FLOP_ROUTE_BUDGET_SECONDS'), '600', 'give the only currently verified model enough time to search the live signed-offer pool');
-  assert.ok(38 * 90 + 120 <= 3600, 'the 90-second turn timeout and 120-second settlement reserve fit the 3600-second maximum signed SLA');
+  assert.match(LONG_SESSION_RUNNER, /LONG_SESSION_MAX_LOCK_BLOCKS = 3600n/,
+    'the execution window is derived from the protocol 3600-block SLA and the chain block time');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS > 1024/);
   assert.match(LONG_SESSION_RUNNER, /maxTurns > 1024/);
   assert.match(DIRECT_TESTNET, /MIN_LONG_SESSION_TURNS \* LONG_SESSION_TURN_TIMEOUT_SECONDS/);
@@ -140,7 +141,7 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
   assert.match(DIRECT_TESTNET, /mergeOfferFeedsWithEndpointAds\(\{ fallbackRows, endpointAds, modelSlug: model, modelHash: modelHashHint \}\)/,
     'fallback FLOPMesh offers must be enriched with catalog escrow and live endpoint data');
   assert.match(LONG_SESSION_RUNNER, /LONG_SESSION_WINDOW_SECONDS = 3600/);
-  assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_SECONDS = 3600/ ,
+  assert.match(DIRECT_TESTNET, /const LONG_SESSION_MAX_LOCK_BLOCKS = 3600n/ ,
     'LongSession accepts the currently advertised 3600-block signed offer ceiling');
   assert.match(DIRECT_TESTNET, /offer\.maxDuration <= maxLongSessionDurationBlocks/,
     'preflight must reject signed offers longer than the 3600-second maximum lock');

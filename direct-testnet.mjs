@@ -69,7 +69,7 @@ if (!Number.isSafeInteger(LONG_SESSION_MAX_TURNS) || LONG_SESSION_MAX_TURNS < 1 
     !Number.isSafeInteger(LONG_SESSION_SETTLEMENT_BUFFER_SECONDS) || LONG_SESSION_SETTLEMENT_BUFFER_SECONDS < 60) {
   throw new Error('LongSession plan must use 1-1024 turns, 64-1024 tokens per turn, and 15-120s per-turn timeout; execution count is derived from the signed SLA');
 }
-const MAX_DURATION_SECONDS = 1200;
+const MAX_DURATION_SECONDS = 600; // use a 10-minute minimum signed-offer window for every direct session
 // When > 0, direct-ask keeps the verified route and watches every block for a fee
 // window (projected opening fee <= --max-open-fee) instead of failing immediately.
 const FEE_WINDOW_WAIT_SECONDS = Number(process.env.FLOP_FEE_WINDOW_WAIT_SECONDS ?? '0');
@@ -550,7 +550,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
     }
     const modelHashHint = modelHint.modelHash;
     const MIN_LONG_SESSION_TURNS = process.env.FLOP_USE_LONG_SESSION === '1' ? 13 : 1;
-    // LongSession must have a real 20-minute signed window; 13 x 90-second turns fit inside it.
+    // All direct session modes use the same 10-minute minimum signed-offer window.
     const requiredOfferDurationSeconds = MAX_DURATION_SECONDS;
     if (!modelHashHint || (catalogModel && Number(catalogModel.precision) !== 2 && model === DEFAULT_MODEL)) {
       throw new Error(`PRE_SUBMIT: Model ${model} is missing a valid finalized identity; nothing was submitted`);

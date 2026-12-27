@@ -227,7 +227,7 @@ test('LongSession accepts the protocol turn ceiling; the signed SLA determines t
   assert.equal(LONG_SESSION_TARGET_TURNS, 1024);
   assert.equal(LONG_SESSION_TURN_TIMEOUT_SECONDS, 90);
   
-  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 1024, maxTokens: 512, turnTimeoutSeconds: 90 });
+  assert.deepEqual(validateLongSessionPlan(), { maxTurns: 1024, maxTokens: 1024, turnTimeoutSeconds: 90 });
   assert.equal(validateLongSessionPlan({ maxTurns: 1024, turnTimeoutSeconds: 120 }).maxTurns, 1024);
   assert.equal(validateLongSessionPlan({ maxTurns: 1 }).maxTurns, 1);
   assert.throws(() => validateLongSessionPlan({ maxTurns: 1025 }), /between 1 and 1024/);

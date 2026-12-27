@@ -10,6 +10,7 @@ const UNITS = join(HERE, '..', 'deploy', 'systemd', 'units');
 const DIRECT_AUTO = readFileSync(join(HERE, '..', 'direct-auto.mjs'), 'utf8');
 const AGENT = readFileSync(join(HERE, '..', 'agent.mjs'), 'utf8');
 const LEGACY_FEE_WINDOW = readFileSync(join(HERE, '..', 'deploy', 'systemd', 'dropin', 'fee-window.conf'), 'utf8');
+const LOOP_FEE_WINDOW = readFileSync(join(HERE, '..', 'deploy', 'systemd', 'dropin', 'flop-agent-autopilot-loop.service.d', 'fee-window.conf'), 'utf8');
 const DIRECT_TESTNET = readFileSync(join(HERE, '..', 'direct-testnet.mjs'), 'utf8');
 const LONG_SESSION_RUNNER = readFileSync(join(HERE, '..', 'long-session-runner.mjs'), 'utf8');
 const PAID_GUARD = readFileSync(join(HERE, '..', 'paid-preflight-guard.mjs'), 'utf8');
@@ -113,6 +114,9 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
   assert.equal(envValue(feeWindow, 'FLOP_USE_LONG_SESSION'), '1');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TURNS'), '1024');
   assert.equal(envValue(LEGACY_FEE_WINDOW, 'FLOP_LONG_SESSION_MAX_TURNS'), '1024');
+  assert.equal(envValue(LOOP_FEE_WINDOW, 'FLOP_LONG_SESSION_MAX_TURNS'), null,
+    'active autopilot loop must not impose a local turn cap; the signed miner SLA determines session length');
+  assert.equal(envValue(LOOP_FEE_WINDOW, 'FLOP_LONG_SESSION_MAX_TOKENS'), '1024');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_MAX_TOKENS'), '512');
   assert.equal(envValue(feeWindow, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '90');
   assert.equal(envValue(LEGACY_FEE_WINDOW, 'FLOP_LONG_SESSION_TURN_TIMEOUT_SECONDS'), '90', 'legacy deployment copy must not restore the old 80-second abort');

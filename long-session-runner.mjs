@@ -877,7 +877,7 @@ export async function runLongSessionTask({
 
   const openOptions = {
     api, submitter, journal, miner: state.miner, endpoint: state.endpoint, indexerUrl: state.indexerUrl,
-    fetchImpl: trackedFetch, modelIdentity, windowSeconds, minOfferWindowSeconds: maxTurns * turnTimeoutSeconds,
+    fetchImpl: trackedFetch, modelIdentity, windowSeconds, minOfferWindowSeconds: Math.max(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, maxTurns * turnTimeoutSeconds),
     maxLockSeconds, maxChannelPlanck: ask.escrow, minChannelPlanck,
     enclaveKey: state.selectedOffer?.offer?.enclaveKey,
     topUpPlanck: 'required', budgetPlanck, maxFeeMultiplierRaw, maxTurns,

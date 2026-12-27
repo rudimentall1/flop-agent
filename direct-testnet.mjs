@@ -549,7 +549,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       }
     }
     const modelHashHint = modelHint.modelHash;
-    const MIN_LONG_SESSION_TURNS = 13;
+    const MIN_LONG_SESSION_TURNS = process.env.FLOP_USE_LONG_SESSION === '1' ? 13 : 1;
     // LongSession must have a real 20-minute signed window; 13 x 90-second turns fit inside it.
     const requiredOfferDurationSeconds = MAX_DURATION_SECONDS;
     if (!modelHashHint || (catalogModel && Number(catalogModel.precision) !== 2 && model === DEFAULT_MODEL)) {

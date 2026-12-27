@@ -42,16 +42,17 @@ export function resolvePreflightGuardEscrow({ requiredMinEscrow }) {
 }
 
 export function reconcileMinimumEscrow(catalogMinEscrowFlop, signedMinEscrow) {
-  if (catalogMinEscrowFlop === null || catalogMinEscrowFlop === undefined || catalogMinEscrowFlop === '') {
-    throw new Error('PRE_SUBMIT: catalog minEscrowFlop is unavailable; cannot reconcile catalog and signed offer minimums');
-  }
   if (signedMinEscrow === null || signedMinEscrow === undefined || signedMinEscrow === '') {
-    throw new Error('PRE_SUBMIT: signed min_escrow is unavailable; cannot reconcile catalog and signed offer minimums');
+    throw new Error('PRE_SUBMIT: signed min_escrow is unavailable; cannot enforce the miner-signed offer minimum');
   }
-  const catalogRaw = parseFlopAmount(String(catalogMinEscrowFlop));
+  const catalogRaw = catalogMinEscrowFlop === null || catalogMinEscrowFlop === undefined || catalogMinEscrowFlop === ''
+    ? null
+    : parseFlopAmount(String(catalogMinEscrowFlop));
   const signedRaw = BigInt(String(signedMinEscrow));
-  if (catalogRaw < 0n || signedRaw < 0n) throw new Error('PRE_SUBMIT: negative minimum escrow is invalid');
-  return { catalogRaw, signedRaw, requiredRaw: catalogRaw > signedRaw ? catalogRaw : signedRaw, mismatch: catalogRaw !== signedRaw };
+  if ((catalogRaw !== null && catalogRaw < 0n) || signedRaw < 0n) throw new Error('PRE_SUBMIT: negative minimum escrow is invalid');
+  // The miner-signed offer is authoritative. Directory/catalog values are advisory
+  // and may be stale; they must never raise the required escrow or veto a valid route.
+  return { catalogRaw, signedRaw, requiredRaw: signedRaw, mismatch: catalogRaw !== null && catalogRaw !== signedRaw };
 }
 
 export function hasConfirmedCooperativeHistory(reportDir, miner) {
@@ -77,7 +78,7 @@ export function assertPaidPreflight({ miner, escrow, freeBalance, reservedBalanc
   let escrowFloor = null;
   if (catalogMinEscrowFlop !== null || signedMinEscrow !== null) {
     escrowFloor = reconcileMinimumEscrow(catalogMinEscrowFlop, signedMinEscrow);
-    if (escrowRaw < escrowFloor.requiredRaw) throw new Error(`PRE_SUBMIT: escrow ${escrowRaw} is below reconciled catalog/signed minimum ${escrowFloor.requiredRaw} (catalog=${escrowFloor.catalogRaw}, signed=${escrowFloor.signedRaw})`);
+    if (escrowRaw < escrowFloor.requiredRaw) throw new Error(`PRE_SUBMIT: escrow ${escrowRaw} is below signed offer minimum ${escrowFloor.requiredRaw}`);
   }
   if (escrowRaw > config.maxTestEscrow) throw new Error(`PRE_SUBMIT: escrow ${escrowRaw} exceeds one-test budget cap ${config.maxTestEscrow}`);
   const settleFee = settleFeeEstimate?.fee ?? config.settleFee;

@@ -23,7 +23,7 @@ const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd
 const VOUCHER_ASSET = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 
-export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 1200; // require at least a 20-minute signed offer window
+export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 600; // require at least a 10-minute signed offer window
 export const LONG_SESSION_TARGET_TURNS = 1024;
 export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 90;
 

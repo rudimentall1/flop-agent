@@ -125,7 +125,8 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
     'signed SLA duration must not be constrained by a local 3600-block ceiling');
   assert.match(DIRECT_TESTNET, /LONG_SESSION_MAX_TURNS > 1024/);
   assert.match(LONG_SESSION_RUNNER, /maxTurns > 1024/);
-  assert.match(DIRECT_TESTNET, /requiredOfferDurationSeconds = process\.env\.FLOP_USE_LONG_SESSION === '1' \? LONG_SESSION_TURN_TIMEOUT_SECONDS/);
+  assert.match(DIRECT_TESTNET, /const MIN_LONG_SESSION_TURNS = process\.env\.FLOP_USE_LONG_SESSION === '1' \? 13 : 1/);
+  assert.match(DIRECT_TESTNET, /const requiredOfferDurationSeconds = MAX_DURATION_SECONDS/);
   assert.match(DIRECT_TESTNET, /effectiveLongSessionTurnBudget/);
   assert.match(DIRECT_TESTNET, /maxTurns: state.effectiveMaxTurns \?\? LONG_SESSION_MAX_TURNS/);
   assert.match(DIRECT_TESTNET, /agent_voucher_instrument: 'Agent'/);
@@ -133,7 +134,7 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
   const longSession = readFileSync(join(HERE, '..', 'long-session-runner.mjs'), 'utf8');
   assert.match(longSession, /agent_voucher_instrument: 'Agent'/);
   assert.match(longSession, /miner_voucher_instruments_not_included: \['MinerInferenceFee', 'MinerBlockReward'\]/);
-  assert.match(DIRECT_TESTNET, /One signed turn is the minimum viable session; use the full signed SLA when available/);
+  assert.match(DIRECT_TESTNET, /LongSession must have a real 20-minute signed window; 13 x 90-second turns fit inside it/);
   assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
     'SDK offer filtering must use the same LongSession minimum duration');
   assert.match(DIRECT_TESTNET, /new URL\('\/api\/endpoint-ads', ENDPOINT_DIRECTORY\)/,

@@ -6,8 +6,8 @@ import path from 'node:path';
 import { buildLongSessionMessages, aggregateLongSessionSettlements, assertLongSessionSupport, captureLockedJournalSnapshot, assertBareOpenMatchesVerifiedRoute, assertOfferOpenMatchesVerifiedRoute, matchesVerifiedOfferIdentity, prefetchedOfferCanBeReused, LONG_SESSION_TARGET_TURNS, LONG_SESSION_TURN_TIMEOUT_SECONDS, LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, validateLongSessionPlan, longSessionRequestId, refreshLongSessionChainState, filterUnusedSignedOffers, turnWithOfferNonceRetry, openWithOfferNonceRetry, summarizeJournalAccounting, findOrphanedOpenChannelCandidate, adoptOrphanedOpenChannel, mergeOrphanJournalSnapshots, loadRecentPriorJournalSnapshots, orphanChannelHasTimeRemaining, assertExpectedOrphanChannel, precisionMatches, isDecodeTempError, createPreLockQueueAwareFetch, withPreLockQueueRetries, isPreLockQueueRefusal } from '../long-session-runner.mjs';
 import { settlementIsConfirmed } from '../direct-testnet-guard.mjs';
 
-test('long-session workflow carries previous assistant output into the next turn and requires a 20-minute signed offer window', () => {
-  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 1200);
+test('long-session workflow carries previous assistant output into the next turn and requires a 10-minute signed offer window', () => {
+  assert.equal(LONG_SESSION_MIN_OFFER_WINDOW_SECONDS, 600);
   const first = buildLongSessionMessages('Research the requested topic.', [], 1, 17);
   const second = buildLongSessionMessages('Research the requested topic.', ['Initial analysis'], 2, 17);
   assert.deepEqual(first.map(message => message.role), ['system', 'user', 'user']);

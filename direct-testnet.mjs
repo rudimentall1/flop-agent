@@ -549,9 +549,9 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
       }
     }
     const modelHashHint = modelHint.modelHash;
-    const MIN_LONG_SESSION_TURNS = 1;
-    // One signed turn is the minimum viable session; use the full signed SLA when available.
-    const requiredOfferDurationSeconds = process.env.FLOP_USE_LONG_SESSION === '1' ? LONG_SESSION_TURN_TIMEOUT_SECONDS : MAX_DURATION_SECONDS;
+    const MIN_LONG_SESSION_TURNS = 13;
+    // LongSession must have a real 20-minute signed window; 13 x 90-second turns fit inside it.
+    const requiredOfferDurationSeconds = MAX_DURATION_SECONDS;
     if (!modelHashHint || (catalogModel && Number(catalogModel.precision) !== 2 && model === DEFAULT_MODEL)) {
       throw new Error(`PRE_SUBMIT: Model ${model} is missing a valid finalized identity; nothing was submitted`);
     }
@@ -830,7 +830,7 @@ async function connectAndPreflight(model, sdk, { allowInsufficientBalance = fals
         try { escrowFloor = reconcileMinimumEscrow(null, selected.offer.minEscrow); }
         catch (error) { failures.push(`${miner}: ${error.message}`); continue; }
         if (escrowCap < escrowFloor.requiredRaw) {
-          failures.push(`${miner}: requested escrow ${formatFlopAmount(escrowCap)} is below reconciled catalog/signed minimum ${formatFlopAmount(escrowFloor.requiredRaw)} (catalog=${formatFlopAmount(escrowFloor.catalogRaw)}, signed=${formatFlopAmount(escrowFloor.signedRaw)})`);
+          failures.push(`${miner}: requested escrow ${formatFlopAmount(escrowCap)} is below miner-signed minimum ${formatFlopAmount(escrowFloor.requiredRaw)}`);
           continue;
         }
         // The signed mailbox offer can remain valid after the miner fills its serving slots.

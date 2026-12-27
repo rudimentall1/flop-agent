@@ -134,7 +134,7 @@ test('autopilot uses the protocol turn ceiling and lets the signed SLA determine
   const longSession = readFileSync(join(HERE, '..', 'long-session-runner.mjs'), 'utf8');
   assert.match(longSession, /agent_voucher_instrument: 'Agent'/);
   assert.match(longSession, /miner_voucher_instruments_not_included: \['MinerInferenceFee', 'MinerBlockReward'\]/);
-  assert.match(DIRECT_TESTNET, /LongSession must have a real 20-minute signed window; 13 x 90-second turns fit inside it/);
+  assert.match(DIRECT_TESTNET, /All direct session modes use the same 10-minute minimum signed-offer window/);
   assert.match(DIRECT_TESTNET, /maxDurationSeconds: requiredOfferDurationSeconds/,
     'SDK offer filtering must use the same LongSession minimum duration');
   assert.match(DIRECT_TESTNET, /new URL\('\/api\/endpoint-ads', ENDPOINT_DIRECTORY\)/,

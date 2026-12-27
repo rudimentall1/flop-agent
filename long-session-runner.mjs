@@ -23,7 +23,7 @@ const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd
 const VOUCHER_ASSET = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
 const FLOPMESH_INDEXER = process.env.FLOP_FALLBACK_INDEXER_URL ?? 'https://flopmesh.com';
 
-export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 90; // one signed turn is sufficient
+export const LONG_SESSION_MIN_OFFER_WINDOW_SECONDS = 1200; // require at least a 20-minute signed offer window
 export const LONG_SESSION_TARGET_TURNS = 1024;
 export const LONG_SESSION_TURN_TIMEOUT_SECONDS = 90;
 
@@ -220,7 +220,7 @@ export function assertOfferOpenMatchesVerifiedRoute({ args, state, minChannelPla
   const escrow = BigInt(String(escrowRaw));
   const signedMinEscrow = offer.minEscrow ?? offer.min_escrow ?? pinned.minEscrow ?? pinned.min_escrow;
   const escrowFloor = reconcileMinimumEscrow(state.catalogMinEscrowFlop, signedMinEscrow);
-  if (escrow < escrowFloor.requiredRaw) throw new Error(`fresh signed offer minimum ${escrowFloor.signedRaw} and catalog minimum ${escrowFloor.catalogRaw} exceed the requested escrow ${escrow}`);
+  if (escrow < escrowFloor.requiredRaw) throw new Error(`requested escrow ${escrow} is below fresh miner-signed offer minimum ${escrowFloor.signedRaw}`);
   if (escrow < minChannelPlanck || escrow > maxEscrow) throw new Error('offer opening escrow is outside the verified cap');
   return { escrow, nonce, enclaveKey: asHex(offerEnclaveKey), signedMinEscrow: escrowFloor.signedRaw };
 }

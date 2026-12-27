@@ -47,22 +47,27 @@ test('escrow ceiling defaults to the protocol u128 range and remains explicitly 
   assert.equal(paidGuardConfig({ FLOP_MAX_TEST_ESCROW_FLOP: '0.5' }).maxTestEscrow, X(0.5));
 });
 
-test('reconciles catalog and signed minimum escrow by selecting the larger value', async () => {
+test('signed offer minimum is authoritative when catalog metadata is absent or stale', async () => {
   const { reconcileMinimumEscrow } = await import('../paid-preflight-guard.mjs');
-  const catalogHigher = reconcileMinimumEscrow('0.68', 480000000000000000n);
-  assert.equal(catalogHigher.requiredRaw, X(0.68));
-  assert.equal(catalogHigher.mismatch, true);
+  const staleCatalog = reconcileMinimumEscrow('0.68', 480000000000000000n);
+  assert.equal(staleCatalog.requiredRaw, 480000000000000000n);
+  assert.equal(staleCatalog.catalogRaw, X(0.68));
+  assert.equal(staleCatalog.mismatch, true);
   const signedHigher = reconcileMinimumEscrow('0.45', 680000000000000000n);
-  assert.equal(signedHigher.requiredRaw, X(0.68));
+  assert.equal(signedHigher.requiredRaw, 680000000000000000n);
   assert.equal(signedHigher.mismatch, true);
-  assert.throws(() => reconcileMinimumEscrow(null, 1n), /catalog minEscrowFlop is unavailable/);
+  const noCatalog = reconcileMinimumEscrow(null, 480000000000000000n);
+  assert.equal(noCatalog.requiredRaw, 480000000000000000n);
+  assert.equal(noCatalog.catalogRaw, null);
+  assert.throws(() => reconcileMinimumEscrow('0.68', null), /signed min_escrow is unavailable/);
 });
 
-test('paid guard blocks escrow below reconciled catalog/signed minimum', () => {
+test('paid guard enforces the signed offer minimum without letting stale catalog metadata veto it', () => {
   const dir = fixture();
   const base = { miner: 'm-good', escrow: X(0.6), freeBalance: X(10), reservedBalance: X(1), openFee: X(1), feeMultiplierRaw: X(98), reportDir: dir, catalogMinEscrowFlop: '0.68', signedMinEscrow: X(0.45), settleFeeEstimate: { fee: X(0.5), source: 'live' } };
-  assert.throws(() => assertPaidPreflight(base), /below reconciled catalog\/signed minimum/);
-  assert.doesNotThrow(() => assertPaidPreflight({ ...base, escrow: X(0.7) }));
+  assert.doesNotThrow(() => assertPaidPreflight(base), 'catalog metadata above the signed minimum is advisory and must not block a valid signed offer');
+  assert.throws(() => assertPaidPreflight({ ...base, escrow: X(0.4) }), /below signed offer minimum/);
+  assert.doesNotThrow(() => assertPaidPreflight({ ...base, catalogMinEscrowFlop: null, escrow: X(0.6) }));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

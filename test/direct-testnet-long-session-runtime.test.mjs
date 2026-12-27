@@ -8,6 +8,6 @@ test('LongSession refresh uses LongSessionRuntime, not DirectSessionRuntime', as
   assert.match(source, /await createLongSessionRuntime\(\{/);
   assert.match(source, /longSessionRuntime\.requestOffer\(\)/);
   assert.doesNotMatch(source, /typeof runtime\.requestOffer/);
-  assert.match(source, /const MIN_LONG_SESSION_TURNS = 13/);
+  assert.match(source, /const MIN_LONG_SESSION_TURNS = process\.env\.FLOP_USE_LONG_SESSION === '1' \? 13 : 1/);
   assert.match(source, /const requiredOfferDurationSeconds = MAX_DURATION_SECONDS/);
 });
